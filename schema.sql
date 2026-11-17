@@ -22,6 +22,42 @@ CREATE TABLE IF NOT EXISTS provider_companies (
     PRIMARY KEY (provider, name)
 );
 
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS job_update_runs (
+    run_id TEXT PRIMARY KEY,
+    active_slot INTEGER UNIQUE,
+    status TEXT NOT NULL,
+    target_count INTEGER NOT NULL,
+    owner_token TEXT NOT NULL DEFAULT '',
+    fencing_token INTEGER NOT NULL DEFAULT 0,
+    lease_expires_at INTEGER NOT NULL DEFAULT 0,
+    stop_provider TEXT NOT NULL DEFAULT '',
+    stop_status INTEGER NOT NULL DEFAULT 0,
+    stop_reason TEXT NOT NULL DEFAULT '',
+    retry_after_at INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS job_update_targets (
+    run_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    company_slug TEXT NOT NULL,
+    status TEXT NOT NULL,
+    last_error TEXT NOT NULL DEFAULT '',
+    completed_at TEXT,
+    PRIMARY KEY (run_id, provider, company_slug)
+);
+
+CREATE INDEX IF NOT EXISTS job_update_targets_pending_idx
+    ON job_update_targets(run_id, status, ordinal);
+
 CREATE TABLE IF NOT EXISTS indexed_jobs (
     provider TEXT NOT NULL,
     company_slug TEXT NOT NULL,
@@ -56,6 +92,33 @@ CREATE INDEX IF NOT EXISTS indexed_jobs_employment_idx
     ON indexed_jobs(employment_type);
 CREATE INDEX IF NOT EXISTS indexed_jobs_workplace_idx
     ON indexed_jobs(workplace_type);
+CREATE INDEX IF NOT EXISTS idx_jobs_provider_page_order
+    ON indexed_jobs(provider, first_published, title, company_slug, job_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_page_order
+    ON indexed_jobs(first_published, title, provider, company_slug, job_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS indexed_jobs_fts
+    USING fts5(title, company_name, location_name);
+
+CREATE TRIGGER IF NOT EXISTS indexed_jobs_fts_insert
+AFTER INSERT ON indexed_jobs BEGIN
+    INSERT INTO indexed_jobs_fts(rowid, title, company_name, location_name)
+    VALUES (new.rowid, new.title, new.company_name, new.location_name);
+END;
+
+CREATE TRIGGER IF NOT EXISTS indexed_jobs_fts_delete
+AFTER DELETE ON indexed_jobs BEGIN
+    INSERT INTO indexed_jobs_fts(indexed_jobs_fts, rowid, title, company_name, location_name)
+    VALUES ('delete', old.rowid, old.title, old.company_name, old.location_name);
+END;
+
+CREATE TRIGGER IF NOT EXISTS indexed_jobs_fts_update
+AFTER UPDATE ON indexed_jobs BEGIN
+    INSERT INTO indexed_jobs_fts(indexed_jobs_fts, rowid, title, company_name, location_name)
+    VALUES ('delete', old.rowid, old.title, old.company_name, old.location_name);
+    INSERT INTO indexed_jobs_fts(rowid, title, company_name, location_name)
+    VALUES (new.rowid, new.title, new.company_name, new.location_name);
+END;
 
 CREATE TABLE IF NOT EXISTS indexed_bookmarks (
     provider TEXT NOT NULL,

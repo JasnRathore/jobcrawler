@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,7 +19,7 @@ import (
 
 type DB struct {
 	conn                *sql.DB
-	writeMu             sync.Mutex
+	writeMu             priorityWriteLock
 	leaseRenewalPending atomic.Bool
 }
 
@@ -420,7 +419,9 @@ func (d *DB) AddCompanyForProvider(ctx context.Context, provider, name string) e
 	if provider == "" || name == "" {
 		return errors.New("provider and company slug cannot be empty")
 	}
-	d.writeMu.Lock()
+	if err := d.lockWrite(ctx); err != nil {
+		return fmt.Errorf("wait to add %s company %q: %w", provider, name, err)
+	}
 	defer d.writeMu.Unlock()
 	if _, err := d.conn.ExecContext(ctx,
 		"INSERT INTO provider_companies (provider, name) VALUES (?, ?) ON CONFLICT(provider, name) DO NOTHING",
@@ -438,7 +439,9 @@ func (d *DB) StartBruteCheckpoint(ctx context.Context, minLength, maxLength int,
 
 // StartProviderBruteCheckpoint returns the provider-specific scan position or creates it.
 func (d *DB) StartProviderBruteCheckpoint(ctx context.Context, provider string, minLength, maxLength int, alphabet string, total int64) (int64, error) {
-	d.writeMu.Lock()
+	if err := d.lockWrite(ctx); err != nil {
+		return 0, fmt.Errorf("wait to read brute checkpoint: %w", err)
+	}
 	defer d.writeMu.Unlock()
 
 	var nextIndex, savedTotal int64
@@ -475,7 +478,9 @@ func (d *DB) SaveProviderBruteCheckpoint(ctx context.Context, provider string, m
 	if nextIndex < 0 || nextIndex > total {
 		return fmt.Errorf("invalid brute checkpoint position %d of %d", nextIndex, total)
 	}
-	d.writeMu.Lock()
+	if err := d.lockWrite(ctx); err != nil {
+		return fmt.Errorf("wait to save brute checkpoint: %w", err)
+	}
 	defer d.writeMu.Unlock()
 
 	result, err := d.conn.ExecContext(ctx, `
@@ -534,7 +539,9 @@ func (d *DB) SaveJobUpdateCheckpoint(ctx context.Context, provider, companySlug 
 		return errors.New("provider and company slug cannot be empty")
 	}
 
-	d.writeMu.Lock()
+	if err := d.lockWrite(ctx); err != nil {
+		return fmt.Errorf("wait to save job update checkpoint: %w", err)
+	}
 	defer d.writeMu.Unlock()
 	if _, err := d.conn.ExecContext(ctx, `
 		INSERT INTO job_update_checkpoints(provider, company_slug)
@@ -548,7 +555,9 @@ func (d *DB) SaveJobUpdateCheckpoint(ctx context.Context, provider, companySlug 
 
 // ClearJobUpdateCheckpoints removes progress after the full update run succeeds.
 func (d *DB) ClearJobUpdateCheckpoints(ctx context.Context) error {
-	d.writeMu.Lock()
+	if err := d.lockWrite(ctx); err != nil {
+		return fmt.Errorf("wait to clear job update checkpoints: %w", err)
+	}
 	defer d.writeMu.Unlock()
 	if _, err := d.conn.ExecContext(ctx, "DELETE FROM job_update_checkpoints"); err != nil {
 		return fmt.Errorf("clear job update checkpoints: %w", err)
@@ -614,7 +623,9 @@ func (d *DB) BeginOrResumeJobUpdateRun(ctx context.Context, targets []JobUpdateT
 		normalized[i] = target
 	}
 
-	d.writeMu.Lock()
+	if err := d.lockWrite(ctx); err != nil {
+		return nil, nil, fmt.Errorf("wait to begin job update run: %w", err)
+	}
 	defer d.writeMu.Unlock()
 
 	tx, err := d.conn.BeginTx(ctx, nil)
@@ -835,6 +846,14 @@ func randomID() (string, error) {
 }
 
 func (d *DB) lockWrite(ctx context.Context) error {
+	return d.lockWriteWithPriority(ctx, false)
+}
+
+func (d *DB) lockPriorityWrite(ctx context.Context) error {
+	return d.lockWriteWithPriority(ctx, true)
+}
+
+func (d *DB) lockWriteWithPriority(ctx context.Context, priority bool) error {
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -849,7 +868,9 @@ func (d *DB) lockWrite(ctx context.Context) error {
 			}
 			continue
 		}
-		d.writeMu.Lock()
+		if err := d.writeMu.LockContext(ctx, priority); err != nil {
+			return err
+		}
 		if err := ctx.Err(); err != nil {
 			d.writeMu.Unlock()
 			return err
@@ -868,11 +889,14 @@ func (d *DB) RenewJobUpdateRunLease(ctx context.Context, run *JobUpdateRun) erro
 		return fmt.Errorf("wait for job update run lease write lock: %w", err)
 	}
 	d.leaseRenewalPending.Store(true)
+	if err := d.writeMu.LockContext(ctx, true); err != nil {
+		d.leaseRenewalPending.Store(false)
+		return fmt.Errorf("wait for job update run lease write lock: %w", err)
+	}
 	defer func() {
 		d.leaseRenewalPending.Store(false)
 		d.writeMu.Unlock()
 	}()
-	d.writeMu.Lock()
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("wait for job update run lease write lock: %w", err)
 	}
@@ -899,7 +923,7 @@ func (d *DB) RenewJobUpdateRunLease(ctx context.Context, run *JobUpdateRun) erro
 
 // RecordJobUpdateTargetFailure retains a safe diagnostic for a pending target.
 func (d *DB) RecordJobUpdateTargetFailure(ctx context.Context, run *JobUpdateRun, target JobUpdateTarget, category string) error {
-	if err := d.lockWrite(ctx); err != nil {
+	if err := d.lockPriorityWrite(ctx); err != nil {
 		return fmt.Errorf("wait to record failed job update target: %w", err)
 	}
 	defer d.writeMu.Unlock()
@@ -983,7 +1007,9 @@ func (d *DB) ReplaceProviderJobsAndCompleteTarget(ctx context.Context, run *JobU
 
 // PauseJobUpdateRun releases ownership while retaining the resumable snapshot.
 func (d *DB) PauseJobUpdateRun(ctx context.Context, run *JobUpdateRun, stopProvider string, stopStatus int, stopReason string, retryAfter time.Time) error {
-	d.writeMu.Lock()
+	if err := d.lockWrite(ctx); err != nil {
+		return fmt.Errorf("wait to pause job update run: %w", err)
+	}
 	defer d.writeMu.Unlock()
 	retryAt := int64(0)
 	if !retryAfter.IsZero() {
@@ -1012,7 +1038,9 @@ func (d *DB) PauseJobUpdateRun(ctx context.Context, run *JobUpdateRun, stopProvi
 
 // CompleteJobUpdateRun retires the active snapshot after every target commits.
 func (d *DB) CompleteJobUpdateRun(ctx context.Context, run *JobUpdateRun) error {
-	d.writeMu.Lock()
+	if err := d.lockWrite(ctx); err != nil {
+		return fmt.Errorf("wait to complete job update run: %w", err)
+	}
 	defer d.writeMu.Unlock()
 
 	tx, err := d.conn.BeginTx(ctx, nil)
@@ -1126,7 +1154,9 @@ func (d *DB) ReplaceCompanyJobs(ctx context.Context, slug string, jobs []Job) er
 
 // ReplaceProviderJobs atomically replaces a company's indexed jobs and refreshes saved snapshots.
 func (d *DB) ReplaceProviderJobs(ctx context.Context, provider, slug string, jobs []Job) error {
-	d.writeMu.Lock()
+	if err := d.lockWrite(ctx); err != nil {
+		return fmt.Errorf("wait to save %s/%s job update: %w", provider, slug, err)
+	}
 	defer d.writeMu.Unlock()
 
 	tx, err := d.conn.BeginTx(ctx, nil)
@@ -1145,8 +1175,50 @@ func (d *DB) ReplaceProviderJobs(ctx context.Context, provider, slug string, job
 }
 
 func replaceProviderJobsTx(ctx context.Context, tx *sql.Tx, provider, slug string, jobs []Job) error {
-	if _, err := tx.ExecContext(ctx, "DELETE FROM indexed_jobs WHERE provider = ? AND company_slug = ?", provider, slug); err != nil {
-		return fmt.Errorf("remove old %s jobs for %q: %w", provider, slug, err)
+	type jobToSave struct {
+		id  string
+		job Job
+	}
+	jobsToSave := make([]jobToSave, 0, len(jobs))
+	currentIDs := make(map[string]struct{}, len(jobs))
+	for _, job := range jobs {
+		jobID := job.JobKey
+		if jobID == "" {
+			jobID = strconv.FormatInt(job.ID, 10)
+		}
+		if jobID == "" || jobID == "0" {
+			return fmt.Errorf("job for %s company %q has an empty id", provider, slug)
+		}
+		if _, exists := currentIDs[jobID]; exists {
+			continue
+		}
+		currentIDs[jobID] = struct{}{}
+		jobsToSave = append(jobsToSave, jobToSave{id: jobID, job: job})
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT job_id FROM indexed_jobs WHERE provider = ? AND company_slug = ?
+	`, provider, slug)
+	if err != nil {
+		return fmt.Errorf("read existing %s jobs for %q: %w", provider, slug, err)
+	}
+	var staleIDs []string
+	for rows.Next() {
+		var jobID string
+		if err := rows.Scan(&jobID); err != nil {
+			rows.Close()
+			return fmt.Errorf("read existing %s job for %q: %w", provider, slug, err)
+		}
+		if _, exists := currentIDs[jobID]; !exists {
+			staleIDs = append(staleIDs, jobID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate existing %s jobs for %q: %w", provider, slug, err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close existing %s jobs for %q: %w", provider, slug, err)
 	}
 
 	const insertBatchSize = 40
@@ -1158,32 +1230,74 @@ func replaceProviderJobsTx(ctx context.Context, tx *sql.Tx, provider, slug strin
 			employment_type, workplace_type, department, education, experience,
 			description, attributes_json
 		) VALUES `
+	const onConflict = ` ON CONFLICT(provider, company_slug, job_id) DO UPDATE SET
+		title = excluded.title,
+		company_name = excluded.company_name,
+		location_name = excluded.location_name,
+		location_json = excluded.location_json,
+		details_url = excluded.details_url,
+		apply_url = excluded.apply_url,
+		updated_at = excluded.updated_at,
+		first_published = excluded.first_published,
+		employment_type = excluded.employment_type,
+		workplace_type = excluded.workplace_type,
+		department = excluded.department,
+		education = excluded.education,
+		experience = excluded.experience,
+		description = excluded.description,
+		attributes_json = excluded.attributes_json
+	WHERE indexed_jobs.title IS NOT excluded.title
+		OR indexed_jobs.company_name IS NOT excluded.company_name
+		OR indexed_jobs.location_name IS NOT excluded.location_name
+		OR indexed_jobs.location_json IS NOT excluded.location_json
+		OR indexed_jobs.details_url IS NOT excluded.details_url
+		OR indexed_jobs.apply_url IS NOT excluded.apply_url
+		OR indexed_jobs.updated_at IS NOT excluded.updated_at
+		OR indexed_jobs.first_published IS NOT excluded.first_published
+		OR indexed_jobs.employment_type IS NOT excluded.employment_type
+		OR indexed_jobs.workplace_type IS NOT excluded.workplace_type
+		OR indexed_jobs.department IS NOT excluded.department
+		OR indexed_jobs.education IS NOT excluded.education
+		OR indexed_jobs.experience IS NOT excluded.experience
+		OR indexed_jobs.description IS NOT excluded.description
+		OR indexed_jobs.attributes_json IS NOT excluded.attributes_json`
 
-	for batchStart := 0; batchStart < len(jobs); batchStart += insertBatchSize {
-		batchEnd := min(batchStart+insertBatchSize, len(jobs))
+	for batchStart := 0; batchStart < len(jobsToSave); batchStart += insertBatchSize {
+		batchEnd := min(batchStart+insertBatchSize, len(jobsToSave))
 		placeholders := make([]string, batchEnd-batchStart)
 		args := make([]any, 0, (batchEnd-batchStart)*18)
-		for i, job := range jobs[batchStart:batchEnd] {
-			jobID := job.JobKey
-			if jobID == "" {
-				jobID = strconv.FormatInt(job.ID, 10)
-			}
-			if jobID == "" || jobID == "0" {
-				return fmt.Errorf("job for %s company %q has an empty id", provider, slug)
-			}
+		for i, item := range jobsToSave[batchStart:batchEnd] {
+			job := item.job
 			placeholders[i] = insertPlaceholders
 			args = append(args,
-				provider, slug, jobID, job.Title, job.CompanyName,
+				provider, slug, item.id, job.Title, job.CompanyName,
 				job.LocationName, job.LocationJSON, job.DetailsURL, job.ApplyURL,
 				job.UpdatedAt, job.FirstPublished, job.EmploymentType, job.WorkplaceType,
 				job.Department, job.Education, job.Experience, job.Description, job.AttributesJSON,
 			)
 		}
-		query := insertPrefix + strings.Join(placeholders, ", ") +
-			" ON CONFLICT(provider, company_slug, job_id) DO NOTHING"
+		query := insertPrefix + strings.Join(placeholders, ", ") + onConflict
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return fmt.Errorf("save jobs %d-%d for %s company %q: %w",
 				batchStart+1, batchEnd, provider, slug, err)
+		}
+	}
+
+	const deleteBatchSize = 200
+	for batchStart := 0; batchStart < len(staleIDs); batchStart += deleteBatchSize {
+		batchEnd := min(batchStart+deleteBatchSize, len(staleIDs))
+		placeholders := make([]string, batchEnd-batchStart)
+		args := make([]any, 0, batchEnd-batchStart+2)
+		args = append(args, provider, slug)
+		for i, jobID := range staleIDs[batchStart:batchEnd] {
+			placeholders[i] = "?"
+			args = append(args, jobID)
+		}
+		query := `DELETE FROM indexed_jobs
+			WHERE provider = ? AND company_slug = ? AND job_id IN (` +
+			strings.Join(placeholders, ",") + ")"
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return fmt.Errorf("remove stale %s jobs for %q: %w", provider, slug, err)
 		}
 	}
 
@@ -1227,7 +1341,9 @@ func (d *DB) ToggleBookmark(ctx context.Context, companySlug string, jobID int64
 
 // ToggleProviderBookmark saves or removes a provider job and returns its new state.
 func (d *DB) ToggleProviderBookmark(ctx context.Context, provider, companySlug, jobID string) (bool, error) {
-	d.writeMu.Lock()
+	if err := d.lockWrite(ctx); err != nil {
+		return false, fmt.Errorf("wait to update %s bookmark for %q job %s: %w", provider, companySlug, jobID, err)
+	}
 	defer d.writeMu.Unlock()
 
 	var exists int

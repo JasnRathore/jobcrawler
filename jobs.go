@@ -23,7 +23,7 @@ const (
 	jobPageSize = 50
 	maxJobsBody = 64 << 20
 
-	jobUpdateHeartbeatInterval      = 10 * time.Second
+	jobUpdateHeartbeatInterval = 10 * time.Second
 	// Two attempts leave margin before the database's 60-second lease expires.
 	jobUpdateDBOperationTimeout     = 20 * time.Second
 	jobUpdateDBOperationMaxAttempts = 2
@@ -142,7 +142,7 @@ func updateAllJobs(
 		if errors.As(updateErr, &stop) {
 			stopProvider, stopStatus, stopReason, retryAt = stop.provider, stop.status, stop.reason, stop.retryAt
 		}
-		pauseCtx, cancelPause := context.WithTimeout(context.Background(), 10*time.Second)
+		pauseCtx, cancelPause := context.WithTimeout(context.Background(), jobUpdateDBOperationTimeout)
 		pauseErr := database.PauseJobUpdateRun(pauseCtx, run, stopProvider, stopStatus, stopReason, retryAt)
 		cancelPause()
 		if progress != nil {
@@ -162,13 +162,13 @@ func updateAllJobs(
 	}
 	if progress.PendingCount != 0 {
 		err := fmt.Errorf("job update stopped with %d pending targets but no worker error", progress.PendingCount)
-		pauseCtx, cancelPause := context.WithTimeout(context.Background(), 10*time.Second)
+		pauseCtx, cancelPause := context.WithTimeout(context.Background(), jobUpdateDBOperationTimeout)
 		pauseErr := database.PauseJobUpdateRun(pauseCtx, run, "", 0, "update stopped with pending targets", time.Time{})
 		cancelPause()
 		return errors.Join(err, pauseErr)
 	}
 	if err := database.CompleteJobUpdateRun(ctx, run); err != nil {
-		pauseCtx, cancelPause := context.WithTimeout(context.Background(), 10*time.Second)
+		pauseCtx, cancelPause := context.WithTimeout(context.Background(), jobUpdateDBOperationTimeout)
 		pauseErr := database.PauseJobUpdateRun(pauseCtx, run, "", 0, "could not finalize job update run", time.Time{})
 		cancelPause()
 		return errors.Join(fmt.Errorf("complete job update run: %w", err), pauseErr)
