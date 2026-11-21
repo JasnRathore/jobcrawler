@@ -263,6 +263,13 @@ they are disabled for non-loopback `--addr` values. Manual edits apply to the
 same local or remote Turso database used by the crawler and may be replaced by a
 later job refresh.
 
+The **Run tasks** page starts the same work the CLI runs, in-process and against
+the dashboard's database: company discovery from a word list or brute force,
+`--update --jobs` refreshes, request benchmarks, and proxy gathering/filtering.
+Each task shows a live log, runs one at a time, and can be cancelled. Like data
+management, Run tasks is enabled only on a loopback bind and writes require a
+loopback Host with a matching same-origin request.
+
 To listen on another address or port, use `--addr`. The previous `--browse`
 flag remains available as a deprecated alias for `--dashboard`:
 

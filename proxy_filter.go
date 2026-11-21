@@ -214,19 +214,77 @@ func filterProxies(
 	return survivors, dead, nil
 }
 
+// executeProxyFilter loads the candidate list, live-checks every eligible
+// entry, and writes survivors to out (stdout) or outputPath, with dead
+// candidates optionally written to failuresPath. It is shared by the
+// "proxy filter" command and the dashboard Run tasks panel.
+func executeProxyFilter(
+	ctx context.Context,
+	out io.Writer,
+	input string,
+	cfg proxyFilterConfig,
+	uniqueHosts bool,
+	outputPath, failuresPath string,
+) error {
+	if err := cfg.validate(); err != nil {
+		return err
+	}
+	var entries []proxyListEntry
+	var err error
+	if isProxyListURL(input) {
+		entries, err = fetchProxyListEntries(ctx, input, cfg.timeout)
+	} else {
+		entries, err = loadProxyListFile(input)
+	}
+	if err != nil {
+		return err
+	}
+	candidates := eligibleProxyEntries(entries, uniqueHosts)
+	if len(candidates) == 0 {
+		return fmt.Errorf("no eligible proxy entries in %s", input)
+	}
+
+	survivors, dead, err := filterProxies(ctx, candidates, cfg)
+	if err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(outputPath) != "" && outputPath != "-" {
+		if err := writeProxyList(outputPath, survivors); err != nil {
+			return err
+		}
+		log.Printf("saved %d verified proxies to %s; run with --proxies %s", len(survivors), outputPath, outputPath)
+	} else {
+		encoder := json.NewEncoder(out)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(survivors); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(failuresPath) != "" && failuresPath != "-" {
+		if err := writeProxyList(failuresPath, dead); err != nil {
+			return err
+		}
+		log.Printf("saved %d dead candidates for review to %s", len(dead), failuresPath)
+	}
+	log.Printf("filter checked %d candidates with %d attempt(s) each: %d usable, %d dead",
+		len(candidates), cfg.rounds, len(survivors), len(dead))
+	return nil
+}
+
 func newProxyFilterCommand() *cobra.Command {
 	return newProxyFilterCommandWithBuilder(defaultProbeClient, probeConnectivityURL)
 }
 
 func newProxyFilterCommandWithBuilder(build buildProbeClient, probeURL string) *cobra.Command {
 	var (
-		outputPath  string
+		outputPath   string
 		failuresPath string
-		rounds      int
-		concurrency int
-		timeout     time.Duration
-		allRounds   bool
-		uniqueHosts bool
+		rounds       int
+		concurrency  int
+		timeout      time.Duration
+		allRounds    bool
+		uniqueHosts  bool
 	)
 
 	command := &cobra.Command{
@@ -257,7 +315,6 @@ and use proxies you are authorized to use.`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			input := args[0]
 			cfg := proxyFilterConfig{
 				rounds:      rounds,
 				concurrency: concurrency,
@@ -269,48 +326,7 @@ and use proxies you are authorized to use.`,
 			if err := cfg.validate(); err != nil {
 				return err
 			}
-
-			var entries []proxyListEntry
-			var err error
-			if isProxyListURL(input) {
-				entries, err = fetchProxyListEntries(cmd.Context(), input, timeout)
-			} else {
-				entries, err = loadProxyListFile(input)
-			}
-			if err != nil {
-				return err
-			}
-			candidates := eligibleProxyEntries(entries, uniqueHosts)
-			if len(candidates) == 0 {
-				return fmt.Errorf("no eligible proxy entries in %s", input)
-			}
-
-			survivors, dead, err := filterProxies(cmd.Context(), candidates, cfg)
-			if err != nil {
-				return err
-			}
-
-			if strings.TrimSpace(outputPath) != "" && outputPath != "-" {
-				if err := writeProxyList(outputPath, survivors); err != nil {
-					return err
-				}
-				log.Printf("saved %d verified proxies to %s; run with --proxies %s", len(survivors), outputPath, outputPath)
-			} else {
-				encoder := json.NewEncoder(cmd.OutOrStdout())
-				encoder.SetIndent("", "  ")
-				if err := encoder.Encode(survivors); err != nil {
-					return err
-				}
-			}
-			if strings.TrimSpace(failuresPath) != "" && failuresPath != "-" {
-				if err := writeProxyList(failuresPath, dead); err != nil {
-					return err
-				}
-				log.Printf("saved %d dead candidates for review to %s", len(dead), failuresPath)
-			}
-			log.Printf("filter checked %d candidates with %d attempt(s) each: %d usable, %d dead",
-				len(candidates), rounds, len(survivors), len(dead))
-			return nil
+			return executeProxyFilter(cmd.Context(), cmd.OutOrStdout(), args[0], cfg, uniqueHosts, outputPath, failuresPath)
 		},
 	}
 	command.Flags().StringVarP(&outputPath, "output", "o", "", "write survivors to this .json file instead of stdout")

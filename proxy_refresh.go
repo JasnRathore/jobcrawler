@@ -146,56 +146,7 @@ stop crawler work during runs.`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if limit < 1 || limit > maxProxyRefreshEntries {
-				return fmt.Errorf("--limit must be between 1 and %d", maxProxyRefreshEntries)
-			}
-			if timeout <= 0 {
-				return errors.New("--timeout must be greater than zero")
-			}
-
-			var entries []proxyListEntry
-			var reports []proxyRefreshSourceReport
-			if strings.TrimSpace(source) != "" {
-				parsedSource, err := validateProxySourceURL(source)
-				if err != nil {
-					return err
-				}
-				entries, err = fetchProxySourceEntries(cmd.Context(), parsedSource.String(), timeout, transport)
-				if err != nil {
-					return err
-				}
-				reports = []proxyRefreshSourceReport{{Name: "custom", Count: len(entries)}}
-			} else {
-				configuredSources := sources
-				if configuredSources == nil {
-					configuredSources = defaultProxyRefreshSources(limit)
-				}
-				entries, reports = gatherProxyRefreshSources(cmd.Context(), configuredSources, timeout, transport)
-			}
-
-			eligible := filterProxySourceEntries(entries, limit)
-			report := proxyRefreshOutput{
-				RetrievedAt: time.Now().UTC(),
-				Sources:     reports,
-				Proxies:     eligible,
-			}
-			if strings.TrimSpace(outputPath) != "" && outputPath != "-" {
-				if err := writeProxyRefreshReport(outputPath, report); err != nil {
-					return err
-				}
-				log.Printf("saved %d eligible proxies from %d source report(s) to %s; a run can use it with --proxies %s",
-					len(eligible), len(reports), outputPath, outputPath)
-			} else {
-				encoder := json.NewEncoder(cmd.OutOrStdout())
-				encoder.SetIndent("", "  ")
-				if err := encoder.Encode(report); err != nil {
-					return err
-				}
-			}
-			if len(eligible) == 0 {
-				return errors.New("no eligible credential-free proxies were returned; inspect the source report for errors or retry later")
-			}
-			return nil
+			return executeProxyRefresh(cmd.Context(), cmd.OutOrStdout(), source, sources, limit, timeout, outputPath, transport)
 		},
 	}
 	command.Flags().StringVar(&source, "source", "", "fetch one HTTPS JSON source, not the built-in four")
@@ -204,6 +155,71 @@ stop crawler work during runs.`,
 	command.Flags().DurationVar(&timeout, "timeout", proxyRefreshDefaultTimeout, "per-source HTTP timeout")
 	command.SetHelpFunc(writeProxyRefreshHelp)
 	return command
+}
+
+// executeProxyRefresh gathers the configured sources into one normalized
+// report, writing it to out (stdout) or outputPath. It is shared by the
+// "proxy refresh" command and the dashboard Run tasks panel.
+func executeProxyRefresh(
+	ctx context.Context,
+	out io.Writer,
+	source string,
+	sources []proxyRefreshSource,
+	limit int,
+	timeout time.Duration,
+	outputPath string,
+	transport http.RoundTripper,
+) error {
+	if limit < 1 || limit > maxProxyRefreshEntries {
+		return fmt.Errorf("--limit must be between 1 and %d", maxProxyRefreshEntries)
+	}
+	if timeout <= 0 {
+		return errors.New("--timeout must be greater than zero")
+	}
+
+	var entries []proxyListEntry
+	var reports []proxyRefreshSourceReport
+	if strings.TrimSpace(source) != "" {
+		parsedSource, err := validateProxySourceURL(source)
+		if err != nil {
+			return err
+		}
+		entries, err = fetchProxySourceEntries(ctx, parsedSource.String(), timeout, transport)
+		if err != nil {
+			return err
+		}
+		reports = []proxyRefreshSourceReport{{Name: "custom", Count: len(entries)}}
+	} else {
+		configuredSources := sources
+		if configuredSources == nil {
+			configuredSources = defaultProxyRefreshSources(limit)
+		}
+		entries, reports = gatherProxyRefreshSources(ctx, configuredSources, timeout, transport)
+	}
+
+	eligible := filterProxySourceEntries(entries, limit)
+	report := proxyRefreshOutput{
+		RetrievedAt: time.Now().UTC(),
+		Sources:     reports,
+		Proxies:     eligible,
+	}
+	if strings.TrimSpace(outputPath) != "" && outputPath != "-" {
+		if err := writeProxyRefreshReport(outputPath, report); err != nil {
+			return err
+		}
+		log.Printf("saved %d eligible proxies from %d source report(s) to %s; a run can use it with --proxies %s",
+			len(eligible), len(reports), outputPath, outputPath)
+	} else {
+		encoder := json.NewEncoder(out)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(report); err != nil {
+			return err
+		}
+	}
+	if len(eligible) == 0 {
+		return errors.New("no eligible credential-free proxies were returned; inspect the source report for errors or retry later")
+	}
+	return nil
 }
 
 func writeProxyRefreshHelp(command *cobra.Command, _ []string) {

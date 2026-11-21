@@ -406,26 +406,6 @@ func executeCLI(opts *cliOptions, provider string) (returnErr error) {
 		return errors.New("legacy --collect-proxies mode is disabled because it probes candidates against job-board endpoints")
 	}
 
-	words := &opts.words
-	brute := &opts.brute
-	bench := &opts.bench
-	resume := &opts.resume
-	update := &opts.update
-	updateJobsFlag := &opts.updateJobs
-	dashboard := &opts.dashboard
-	dashboardAddress := &opts.dashboardAddress
-	workers := &opts.workers
-	rps := &opts.rps
-	requestTimeout := &opts.requestTimeout
-	cooldown := &opts.cooldown
-	proxiesPath := &opts.proxiesPath
-	proxyReuseGap := &opts.proxyReuseGap
-	proxyFailures := &opts.proxyFailures
-	proxyProbeTimeout := &opts.proxyProbeTimeout
-	proxySavePath := &opts.proxySavePath
-	minSlugLength := &opts.minSlugLength
-	maxSlugLength := &opts.maxSlugLength
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -450,7 +430,7 @@ func executeCLI(opts *cliOptions, provider string) (returnErr error) {
 		err            error
 		benchmarkClean func()
 	)
-	if *bench {
+	if opts.bench {
 		database, benchmarkClean, err = newBenchmarkDatabase(ctx)
 		if err != nil {
 			return err
@@ -483,70 +463,73 @@ func executeCLI(opts *cliOptions, provider string) (returnErr error) {
 		}()
 	}
 
-	client := newClient(*workers, *requestTimeout)
-	burst := int(*rps)
+	if opts.dashboard {
+		// The dashboard serves local data; no remote requests, no pool needed.
+		if opts.proxiesPath != "off" {
+			log.Printf("--proxies has no effect with --dashboard")
+		}
+		if opts.proxySavePath != "" {
+			log.Printf("--proxy-save has no effect with --dashboard")
+		}
+		return serveDashboard(ctx, database, opts)
+	}
+
+	var stats *benchmarkStats
+	if opts.bench {
+		stats = newBenchmarkStats()
+	}
+	return runWork(ctx, database, opts, provider, stats)
+}
+
+// runWork executes the selected work mode against an already-open database.
+// The CLI calls it once with the process context; the dashboard calls it for
+// each "Run tasks" request with a cancellable per-run context, so both share
+// the exact request, limiter, and proxy-pool setup.
+func runWork(ctx context.Context, database *db.DB, opts *cliOptions, provider string, stats *benchmarkStats) error {
+	client := newClient(opts.workers, opts.requestTimeout)
+	burst := int(opts.rps)
 	if burst < 1 {
 		burst = 1
 	}
-	limiter := newRequestLimiter(rate.NewLimiter(rate.Limit(*rps), burst), *cooldown)
+	limiter := newRequestLimiter(rate.NewLimiter(rate.Limit(opts.rps), burst), opts.cooldown)
 	var proxies *proxyPool
-	if *dashboard {
-		// The dashboard serves local data; no remote requests, no pool needed.
-		if *proxiesPath != "off" {
-			log.Printf("--proxies has no effect with --dashboard")
-		}
-		if *proxySavePath != "" {
-			log.Printf("--proxy-save has no effect with --dashboard")
-		}
-	} else if *proxiesPath != "off" {
+	var err error
+	if opts.proxiesPath != "off" {
 		// Select one manual route without probing job-board endpoints. Its
 		// transport health is learned only from the run's ordinary requests.
-		proxies, err = loadProxyPool(ctx, *proxiesPath, proxyPoolConfig{
-			minReuseGap:     *proxyReuseGap,
-			maxFailures:     *proxyFailures,
+		proxies, err = loadProxyPool(ctx, opts.proxiesPath, proxyPoolConfig{
+			minReuseGap:     opts.proxyReuseGap,
+			maxFailures:     opts.proxyFailures,
 			retryAfterFloor: time.Second,
-			maxCooldown:     *cooldown,
-		}, *proxyProbeTimeout, *requestTimeout, "")
+			maxCooldown:     opts.cooldown,
+		}, opts.proxyProbeTimeout, opts.requestTimeout, "")
 		if err != nil {
 			return err
 		}
-		if *proxySavePath != "" {
+		if opts.proxySavePath != "" {
 			// Periodic flush catches a hard crash; the deferred save
-			// covers both normal completion and Ctrl+C (ctx cancellation
-			// unwinds this function, so the defer runs before exit).
-			defer saveProxyList(proxies, *proxySavePath)
-			go flushProxyList(ctx, proxies, *proxySavePath)
+			// covers both normal completion and cancellation (ctx
+			// cancellation unwinds this function before the defer runs).
+			defer saveProxyList(proxies, opts.proxySavePath)
+			go flushProxyList(ctx, proxies, opts.proxySavePath)
 		}
 	} else {
-		if *proxySavePath != "" {
+		if opts.proxySavePath != "" {
 			log.Printf("--proxy-save has no effect without --proxies")
 		}
-		if *proxyReuseGap != 0 {
+		if opts.proxyReuseGap != 0 {
 			log.Printf("--proxy-reuse-min has no effect without --proxies")
 		}
 	}
-	var stats *benchmarkStats
-	if *bench {
-		stats = newBenchmarkStats()
-	}
-	if *dashboard {
-		if err := serveDashboard(ctx, database, *dashboardAddress); err != nil {
-			return err
-		}
-		return nil
-	}
-	if *update && *updateJobsFlag {
-		if err := updateAllJobs(ctx, database, client, proxies, limiter, *workers); err != nil {
-			return err
-		}
-		return nil
+	if opts.update && opts.updateJobs {
+		return updateAllJobs(ctx, database, client, proxies, limiter, opts.workers)
 	}
 
-	pool := newCheckPool(ctx, client, proxies, limiter, database, stats, provider, *workers)
+	pool := newCheckPool(ctx, client, proxies, limiter, database, stats, provider, opts.workers)
 
 	seen := make(map[string]struct{})
 	emit := func(slug string) bool {
-		if len(slug) < *minSlugLength || len(slug) > *maxSlugLength {
+		if len(slug) < opts.minSlugLength || len(slug) > opts.maxSlugLength {
 			return true // out of range, skip but keep going
 		}
 		if _, ok := seen[slug]; ok {
@@ -561,19 +544,19 @@ func executeCLI(opts *cliOptions, provider string) (returnErr error) {
 	}
 
 	started := time.Now()
-	if *words != "" {
-		if err := feedWordlist(*words, emit); err != nil {
+	if opts.words != "" {
+		if err := feedWordlist(opts.words, emit); err != nil {
 			log.Printf("wordlist: %v", err)
 		}
 	}
 	pool.flush()
 	providerStopErr := pool.providerStop()
 	var runErr error
-	if *words != "" {
+	if opts.words != "" {
 		runErr = saveCheckFailures(pool, "failed.txt")
 	}
-	runErr = runBruteUnlessStopped(*brute, runErr, providerStopErr, func() error {
-		return runBruteForce(ctx, pool, seen, database, *minSlugLength, *maxSlugLength, *resume, "failed.txt")
+	runErr = runBruteUnlessStopped(opts.brute, runErr, providerStopErr, func() error {
+		return runBruteForce(ctx, pool, seen, database, opts.minSlugLength, opts.maxSlugLength, opts.resume, "failed.txt")
 	})
 
 	pool.close()
@@ -588,10 +571,7 @@ func executeCLI(opts *cliOptions, provider string) (returnErr error) {
 	if stats != nil {
 		stats.print(time.Since(started))
 	}
-	if runErr != nil {
-		return runErr
-	}
-	return nil
+	return runErr
 }
 
 func runBruteUnlessStopped(brute bool, runErr, providerStopErr error, runBrute func() error) error {

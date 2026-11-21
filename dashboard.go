@@ -41,9 +41,12 @@ type dashboardHome struct {
 	SavedOnly             bool
 	BookmarkCount         int
 	DataManagementEnabled bool
+	RunsEnabled           bool
 	Tables                []string
 	DataView              bool
 	Data                  dashboardTablePage
+	RunsView              bool
+	Runs                  dashboardRunsView
 	Query                 string
 	Location              string
 	PostedAfter           string
@@ -77,6 +80,7 @@ var dashboardPageTemplate = template.Must(template.New("dashboard").Funcs(templa
 	"tableName": func(value string) string {
 		return strings.ReplaceAll(value, "_", " ")
 	},
+	"providerName": providerDisplayName,
 	"identity": func(table string, columns []db.TableColumn, row db.TableRow) string {
 		return "/data/edit?" + tableIdentityValues(table, columns, row).Encode()
 	},
@@ -235,6 +239,25 @@ var dashboardPageTemplate = template.Must(template.New("dashboard").Funcs(templa
 		.data-row-actions { display: flex; flex-wrap: wrap; gap: .5rem; white-space: nowrap; }
 		.data-pagination { display: flex; align-items: center; justify-content: space-between; margin-top: .8rem; color: var(--muted); font-size: .78rem; }
 		.danger { color: var(--danger); border-color: #58313a; }
+		.run-panel { margin: 1rem 0 1.4rem; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+		.run-panel.running { border-color: #3a4a8a; box-shadow: 0 0 0 1px #3a4a8a55; }
+		.run-head { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+		.run-title { font-size: .92rem; }
+		.run-elapsed { color: var(--muted); font-size: .75rem; }
+		.run-cancel { margin-left: auto; }
+		.run-badge { padding: .12rem .5rem; border: 1px solid var(--line); border-radius: 1rem; color: var(--muted); font-size: .68rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+		.run-panel.running .run-badge { border-color: #3a4a8a; color: #9fb0ff; }
+		.run-message { margin: .6rem 0 0; color: var(--muted); font-size: .8rem; }
+		.run-log { margin: .8rem 0 0; max-height: 22rem; overflow: auto; padding: .75rem; border: 1px solid var(--line); border-radius: 6px; background: #0d0e10; color: #c3c5cb; font: 12px/1.55 "Cascadia Code", "Consolas", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+		.run-card { margin: 0 0 .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+		.run-card > summary { padding: .75rem .9rem; color: var(--ink); font-weight: 600; font-size: .85rem; cursor: pointer; }
+		.run-card > summary:hover { color: var(--ink); background: var(--surface-hover); border-radius: 8px; }
+		.run-card[open] > summary { border-bottom: 1px solid var(--line); border-radius: 8px 8px 0 0; }
+		.run-card > form { padding: .9rem; }
+		.run-flags { margin-top: .8rem; }
+		.run-flags .check-option { min-height: auto; }
+		.run-flags button { margin-left: auto; }
+		@media (max-width: 560px) { .run-cancel { margin-left: 0; } .run-flags button { margin-left: 0; } }
 		@media (max-width: 760px) { .data-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 		@media (max-width: 480px) { .data-fields { grid-template-columns: 1fr; } .data-toolbar { align-items: stretch; flex-direction: column; } }
 	</style>
@@ -245,8 +268,8 @@ var dashboardPageTemplate = template.Must(template.New("dashboard").Funcs(templa
 			<div class="sidebar-group">
 				<p class="sidebar-label">Workspace</p>
 				<nav class="sidebar-nav" aria-label="Job views">
-					<a class="sidebar-link {{if and (not .DataView) (not .SavedOnly)}}active{{end}}" href="/?saved=false"><span class="sidebar-text">All jobs</span></a>
-					<a class="sidebar-link {{if and (not .DataView) .SavedOnly}}active{{end}}" href="/?saved=true"><span class="sidebar-text">Saved</span><span id="bookmark-count" class="count"
+					<a class="sidebar-link {{if and (not .DataView) (not .RunsView) (not .SavedOnly)}}active{{end}}" href="/?saved=false"><span class="sidebar-text">All jobs</span></a>
+					<a class="sidebar-link {{if and (not .DataView) (not .RunsView) .SavedOnly}}active{{end}}" href="/?saved=true"><span class="sidebar-text">Saved</span><span id="bookmark-count" class="count"
 						hx-get="/bookmarks/count" hx-trigger="load, bookmarksChanged from:body" hx-swap="innerHTML">{{.BookmarkCount}}</span></a>
 				</nav>
 			</div>
@@ -256,9 +279,15 @@ var dashboardPageTemplate = template.Must(template.New("dashboard").Funcs(templa
 					{{range .Tables}}<a class="sidebar-link sidebar-sublink {{if and $.DataView (eq . $.Data.Table)}}active{{end}}" href="/?table={{.}}"><span class="sidebar-text">{{tableName .}}</span></a>{{end}}
 				</nav>
 			</div>{{end}}
+			{{if .RunsEnabled}}<div class="sidebar-group">
+				<p class="sidebar-label">Tools</p>
+				<nav class="sidebar-nav" aria-label="Task runner">
+					<a class="sidebar-link {{if .RunsView}}active{{end}}" href="/runs"><span class="sidebar-text">Run tasks</span></a>
+				</nav>
+			</div>{{end}}
 		</aside>
 		<main class="dashboard-main">
-		{{if .DataView}}{{template "data" .}}{{else}}
+		{{if .RunsView}}{{template "runs" .}}{{else if .DataView}}{{template "data" .}}{{else}}
 		<form id="search-form" class="search-panel" action="/jobs" method="get"
 			hx-get="/jobs" hx-trigger="submit, keyup changed delay:350ms from:input, change from:input"
 			hx-target="#results" hx-swap="innerHTML" hx-push-url="true">
@@ -337,6 +366,102 @@ var dashboardPageTemplate = template.Must(template.New("dashboard").Funcs(templa
 		{{else}}<tr><td class="empty" colspan="99">No rows found.</td></tr>{{end}}
 	</tbody></table></div>
 	<div class="data-pagination">{{if gt .Data.Page 1}}<a class="button" href="{{pageURL .Data.Table .Data.Query (subtract .Data.Page 1)}}">← Prev</a>{{else}}<span></span>{{end}}<span>Page {{.Data.Page}} of {{.Data.TotalPages}}</span>{{if lt .Data.Page .Data.TotalPages}}<a class="button" href="{{pageURL .Data.Table .Data.Query (add .Data.Page 1)}}">Next →</a>{{else}}<span></span>{{end}}</div>
+</div>{{end}}
+
+{{define "runs"}}<div class="data-main">
+	<h1>Run tasks</h1>
+	<p class="data-subhead">Start the same discovery, job-update, benchmark, and proxy jobs the CLI runs, without leaving the dashboard.</p>
+	{{if .Runs.Error}}<div class="data-error" role="alert">{{.Runs.Error}}</div>{{end}}
+	{{template "run-panel" .Runs}}
+
+	<details class="run-card" open><summary>Discover companies</summary>
+		<form method="post" action="/runs" autocomplete="off">
+			<input type="hidden" name="kind" value="discover">
+			<div class="data-fields">
+				<label>Provider<select name="provider">{{range .Runs.Providers}}<option value="{{.}}">{{providerName .}}</option>{{end}}</select></label>
+				<label>Word list file<input name="words" placeholder="companies.txt"></label>
+				<label>Workers<input name="workers" type="number" min="1" value="{{.Runs.Workers}}"></label>
+				<label>Requests/sec<input name="rps" type="number" step="0.1" min="0.1" value="{{.Runs.RPS}}"></label>
+				<label>Timeout<input name="timeout" value="{{.Runs.Timeout}}"></label>
+				<label>Cooldown<input name="cooldown" value="{{.Runs.Cooldown}}"></label>
+				<label>Min length<input name="min" type="number" min="1" value="{{.Runs.MinLength}}"></label>
+				<label>Max length<input name="max" type="number" min="1" value="{{.Runs.MaxLength}}"></label>
+				<label>Proxies<input name="proxies" value="{{.Runs.Proxies}}" placeholder="off or list.json"></label>
+				<label>Proxy save<input name="proxy_save" placeholder="optional"></label>
+			</div>
+			<div class="data-actions run-flags">
+				<label class="check-option"><input type="checkbox" name="brute" value="true"> Brute force</label>
+				<label class="check-option"><input type="checkbox" name="resume" value="true"> Resume checkpoint</label>
+				<button class="primary" type="submit">Start discovery</button>
+			</div>
+		</form>
+	</details>
+
+	<details class="run-card"><summary>Update jobs</summary>
+		<form method="post" action="/runs" autocomplete="off">
+			<input type="hidden" name="kind" value="update-jobs">
+			<div class="data-fields">
+				<label>Workers<input name="workers" type="number" min="1" value="{{.Runs.Workers}}"></label>
+				<label>Requests/sec<input name="rps" type="number" step="0.1" min="0.1" value="{{.Runs.RPS}}"></label>
+				<label>Timeout<input name="timeout" value="{{.Runs.Timeout}}"></label>
+				<label>Cooldown<input name="cooldown" value="{{.Runs.Cooldown}}"></label>
+				<label>Proxies<input name="proxies" value="{{.Runs.Proxies}}" placeholder="off or list.json"></label>
+				<label>Proxy save<input name="proxy_save" placeholder="optional"></label>
+			</div>
+			<p class="data-actions"><button class="primary" type="submit">Refresh all jobs</button></p>
+		</form>
+	</details>
+
+	<details class="run-card"><summary>Benchmark</summary>
+		<form method="post" action="/runs" autocomplete="off">
+			<input type="hidden" name="kind" value="benchmark">
+			<div class="data-fields">
+				<label>Provider<select name="provider">{{range .Runs.Providers}}<option value="{{.}}">{{providerName .}}</option>{{end}}</select></label>
+				<label>Word list file<input name="words" placeholder="companies.txt"></label>
+				<label>Min length<input name="min" type="number" min="1" value="{{.Runs.MinLength}}"></label>
+				<label>Max length<input name="max" type="number" min="1" value="{{.Runs.MaxLength}}"></label>
+				<label>Workers<input name="workers" type="number" min="1" value="{{.Runs.Workers}}"></label>
+				<label>Requests/sec<input name="rps" type="number" step="0.1" min="0.1" value="{{.Runs.RPS}}"></label>
+				<label>Timeout<input name="timeout" value="{{.Runs.Timeout}}"></label>
+			</div>
+			<div class="data-actions run-flags">
+				<label class="check-option"><input type="checkbox" name="brute" value="true"> Brute force</label>
+				<button class="primary" type="submit">Run benchmark</button>
+			</div>
+		</form>
+	</details>
+
+	<details class="run-card"><summary>Gather proxy lists</summary>
+		<form method="post" action="/runs" autocomplete="off">
+			<input type="hidden" name="kind" value="proxy-refresh">
+			<div class="data-fields">
+				<label>Custom HTTPS source<input name="source" placeholder="optional single source"></label>
+				<label>Output file<input name="output" placeholder="proxies.json" required></label>
+				<label>Limit<input name="limit" type="number" min="1" max="2000" value="{{.Runs.Limit}}"></label>
+				<label>Timeout<input name="timeout" value="{{.Runs.Timeout}}"></label>
+			</div>
+			<p class="data-actions"><button class="primary" type="submit">Gather lists</button></p>
+		</form>
+	</details>
+
+	<details class="run-card"><summary>Filter proxy list</summary>
+		<form method="post" action="/runs" autocomplete="off">
+			<input type="hidden" name="kind" value="proxy-filter">
+			<div class="data-fields">
+				<label>List file or URL<input name="input" placeholder="proxies.json" required></label>
+				<label>Survivors output<input name="output" placeholder="proven.json" required></label>
+				<label>Dead output<input name="failures" placeholder="optional"></label>
+				<label>Rounds<input name="rounds" type="number" min="1" max="10" value="{{.Runs.Rounds}}"></label>
+				<label>Concurrency<input name="concurrency" type="number" min="1" max="512" value="{{.Runs.Concurrency}}"></label>
+				<label>Timeout<input name="timeout" value="{{.Runs.Timeout}}"></label>
+			</div>
+			<div class="data-actions run-flags">
+				<label class="check-option"><input type="checkbox" name="all_rounds" value="true"> Require every round</label>
+				<label class="check-option"><input type="checkbox" name="unique_hosts" value="true"> One entry per host</label>
+				<button class="primary" type="submit">Filter list</button>
+			</div>
+		</form>
+	</details>
 </div>{{end}}`))
 
 var dashboardResultsTemplate = template.Must(template.New("dashboard-results").Funcs(template.FuncMap{
@@ -839,13 +964,21 @@ func handleDashboardTablePost(w http.ResponseWriter, r *http.Request, database *
 	http.Redirect(w, r, "/?"+url.Values{"table": {table}, "notice": {message}}.Encode(), http.StatusSeeOther)
 }
 
-func serveDashboard(ctx context.Context, database *db.DB, address string) error {
+func serveDashboard(ctx context.Context, database *db.DB, opts *cliOptions) error {
+	address := opts.dashboardAddress
 	mux := http.NewServeMux()
 	dataManagementEnabled := dashboardDataEnabled(address)
+	runsEnabled := dataManagementEnabled
+	runs := newDashboardRuns(ctx, database)
 	if dataManagementEnabled {
 		dataHandler := dashboardTableHandler(database)
 		mux.Handle("/data", dataHandler)
 		mux.Handle("/data/", dataHandler)
+	}
+	if runsEnabled {
+		runsHandler := dashboardRunsHandler(runs, opts)
+		mux.Handle("/runs", runsHandler)
+		mux.Handle("/runs/", runsHandler)
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -863,6 +996,7 @@ func serveDashboard(ctx context.Context, database *db.DB, address string) error 
 			SavedOnly:             r.URL.Query().Get("saved") == "true",
 			BookmarkCount:         count,
 			DataManagementEnabled: dataManagementEnabled,
+			RunsEnabled:           runsEnabled,
 			Query:                 r.URL.Query().Get("q"),
 			Location:              r.URL.Query().Get("location"),
 			PostedAfter:           r.URL.Query().Get("posted_after"),
@@ -916,6 +1050,7 @@ func serveDashboard(ctx context.Context, database *db.DB, address string) error 
 			if err := dashboardPageTemplate.Execute(w, dashboardHome{
 				SavedOnly: savedOnly, BookmarkCount: count, Query: query,
 				DataManagementEnabled: dataManagementEnabled,
+				RunsEnabled:           runsEnabled,
 				Tables:                database.ManagedTableNames(),
 				Location:              filters.Location, PostedAfter: filters.PostedAfter,
 				PostedBefore: filters.PostedBefore, EmploymentType: filters.EmploymentType,
