@@ -1137,6 +1137,366 @@ type Job struct {
 	AttributesJSON string
 }
 
+type TableColumn struct {
+	Name       string
+	Type       string
+	PrimaryKey bool
+	Required   bool
+	NotNull    bool
+	Default    string
+}
+
+type TableRow map[string]any
+
+// ErrInvalidTableValue reports form input that cannot be stored in a managed column.
+var ErrInvalidTableValue = errors.New("invalid table value")
+
+// managedTableNames is the complete set of editable operational tables. Indexed
+// job/bookmark data and FTS index tables are intentionally excluded.
+var managedTableNames = []string{
+	"provider_companies",
+	"brute_checkpoints",
+	"job_update_checkpoints",
+	"job_update_runs",
+	"job_update_targets",
+	"schema_migrations",
+}
+
+var managedTableSet = func() map[string]bool {
+	set := make(map[string]bool, len(managedTableNames))
+	for _, name := range managedTableNames {
+		set[name] = true
+	}
+	return set
+}()
+
+// ManagedTableNames returns the allowlisted tables in display order.
+func (d *DB) ManagedTableNames() []string {
+	return append([]string(nil), managedTableNames...)
+}
+
+func validManagedTable(table string) bool {
+	return managedTableSet[table]
+}
+
+func (d *DB) TableColumns(ctx context.Context, table string) ([]TableColumn, error) {
+	if !validManagedTable(table) {
+		return nil, fmt.Errorf("table %q is not managed", table)
+	}
+	rows, err := d.conn.QueryContext(ctx, "PRAGMA table_info("+quoteIdentifier(table)+")")
+	if err != nil {
+		return nil, fmt.Errorf("read columns for %s: %w", table, err)
+	}
+	defer rows.Close()
+	var columns []TableColumn
+	for rows.Next() {
+		var cid, primaryKey, notNull int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return nil, fmt.Errorf("scan column for %s: %w", table, err)
+		}
+		columns = append(columns, TableColumn{
+			Name:       name,
+			Type:       columnType,
+			PrimaryKey: primaryKey != 0,
+			Required:   notNull != 0 && !defaultValue.Valid,
+			NotNull:    notNull != 0,
+			Default:    defaultValue.String,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate columns for %s: %w", table, err)
+	}
+	return columns, nil
+}
+
+func (d *DB) ListTableRows(ctx context.Context, table, query string, limit, offset int) ([]TableRow, []TableColumn, int, error) {
+	columns, err := d.TableColumns(ctx, table)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if limit < 1 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	args := make([]any, 0)
+	where := "1 = 1"
+	if search := strings.TrimSpace(query); search != "" {
+		terms := make([]string, 0, len(columns))
+		pattern := "%" + escapeLikePattern(search) + "%"
+		for _, column := range columns {
+			terms = append(terms, "CAST("+quoteIdentifier(column.Name)+" AS TEXT) LIKE ? ESCAPE '\\'")
+			args = append(args, pattern)
+		}
+		where = "(" + strings.Join(terms, " OR ") + ")"
+	}
+	var total int
+	if err := d.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quoteIdentifier(table)+" WHERE "+where, args...).Scan(&total); err != nil {
+		return nil, nil, 0, fmt.Errorf("count rows in %s: %w", table, err)
+	}
+	listArgs := append([]any(nil), args...)
+	listArgs = append(listArgs, limit, offset)
+	statement := "SELECT * FROM " + quoteIdentifier(table) + " WHERE " + where + tableOrderBy(columns) + " LIMIT ? OFFSET ?"
+	rows, err := d.conn.QueryContext(ctx, statement, listArgs...)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("list rows in %s: %w", table, err)
+	}
+	defer rows.Close()
+	resultColumns, err := rows.Columns()
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("read result columns for %s: %w", table, err)
+	}
+	var result []TableRow
+	for rows.Next() {
+		values := make([]any, len(resultColumns))
+		pointers := make([]any, len(resultColumns))
+		for i := range values {
+			pointers[i] = &values[i]
+		}
+		if err := rows.Scan(pointers...); err != nil {
+			return nil, nil, 0, fmt.Errorf("scan row in %s: %w", table, err)
+		}
+		row := TableRow{}
+		for i, name := range resultColumns {
+			row[name] = values[i]
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, 0, fmt.Errorf("iterate rows in %s: %w", table, err)
+	}
+	return result, columns, total, nil
+}
+
+func (d *DB) GetTableRow(ctx context.Context, table string, identity map[string]string) (TableRow, []TableColumn, error) {
+	columns, err := d.TableColumns(ctx, table)
+	if err != nil {
+		return nil, nil, err
+	}
+	conditions, args, err := tableIdentityConditions(columns, identity)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := d.conn.QueryContext(ctx, "SELECT * FROM "+quoteIdentifier(table)+" WHERE "+strings.Join(conditions, " AND "), args...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get row in %s: %w", table, err)
+	}
+	defer rows.Close()
+	names, err := rows.Columns()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !rows.Next() {
+		return nil, nil, sql.ErrNoRows
+	}
+	values := make([]any, len(names))
+	pointers := make([]any, len(names))
+	for i := range values {
+		pointers[i] = &values[i]
+	}
+	if err := rows.Scan(pointers...); err != nil {
+		return nil, nil, err
+	}
+	row := TableRow{}
+	for i, name := range names {
+		row[name] = values[i]
+	}
+	return row, columns, nil
+}
+
+func quoteIdentifier(identifier string) string {
+	return `"` + strings.ReplaceAll(identifier, `"`, `""`) + `"`
+}
+
+func escapeLikePattern(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, `%`, `\%`)
+	return strings.ReplaceAll(value, `_`, `\_`)
+}
+
+func tableOrderBy(columns []TableColumn) string {
+	keys := make([]string, 0, len(columns))
+	for _, column := range columns {
+		if column.PrimaryKey {
+			keys = append(keys, quoteIdentifier(column.Name))
+		}
+	}
+	if len(keys) == 0 {
+		return " ORDER BY rowid"
+	}
+	return " ORDER BY " + strings.Join(keys, ", ")
+}
+
+func tableIdentityConditions(columns []TableColumn, identity map[string]string) ([]string, []any, error) {
+	conditions := make([]string, 0, len(columns))
+	args := make([]any, 0, len(columns))
+	for _, column := range columns {
+		if !column.PrimaryKey {
+			continue
+		}
+		raw, ok := identity[column.Name]
+		if !ok || strings.TrimSpace(raw) == "" {
+			return nil, nil, fmt.Errorf("%w: primary key %s is required", ErrInvalidTableValue, column.Name)
+		}
+		value, err := tableColumnValue(column, raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		conditions = append(conditions, quoteIdentifier(column.Name)+" = ?")
+		args = append(args, value)
+	}
+	if len(conditions) == 0 {
+		return nil, nil, fmt.Errorf("%w: table has no primary key", ErrInvalidTableValue)
+	}
+	return conditions, args, nil
+}
+
+func tableColumnValue(column TableColumn, raw string) (any, error) {
+	base := strings.ToUpper(column.Type)
+	switch {
+	case strings.Contains(base, "INT"):
+		value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s must be a whole number", ErrInvalidTableValue, column.Name)
+		}
+		return value, nil
+	case strings.Contains(base, "REAL"), strings.Contains(base, "FLOA"), strings.Contains(base, "DOUB"):
+		value, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s must be a number", ErrInvalidTableValue, column.Name)
+		}
+		return value, nil
+	default:
+		return raw, nil
+	}
+}
+
+func (d *DB) CreateTableRow(ctx context.Context, table string, values map[string]string) error {
+	columns, err := d.TableColumns(ctx, table)
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(columns))
+	args := make([]any, 0, len(columns))
+	for _, column := range columns {
+		raw, present := values[column.Name]
+		if strings.TrimSpace(raw) == "" {
+			if column.Required {
+				return fmt.Errorf("%w: %s is required", ErrInvalidTableValue, column.Name)
+			}
+			if !present {
+				continue
+			}
+			continue
+		}
+		value, err := tableColumnValue(column, raw)
+		if err != nil {
+			return err
+		}
+		names = append(names, quoteIdentifier(column.Name))
+		args = append(args, value)
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("%w: at least one value is required", ErrInvalidTableValue)
+	}
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(names)), ",")
+	if err := d.lockWrite(ctx); err != nil {
+		return fmt.Errorf("wait to create row in %s: %w", table, err)
+	}
+	defer d.writeMu.Unlock()
+	if _, err := d.conn.ExecContext(ctx, "INSERT INTO "+quoteIdentifier(table)+" ("+strings.Join(names, ",")+") VALUES ("+placeholders+")", args...); err != nil {
+		return fmt.Errorf("create row in %s: %w", table, err)
+	}
+	return nil
+}
+
+func (d *DB) UpdateTableRow(ctx context.Context, table string, identity, values map[string]string) error {
+	columns, err := d.TableColumns(ctx, table)
+	if err != nil {
+		return err
+	}
+	setColumns := make([]string, 0)
+	args := make([]any, 0)
+	for _, column := range columns {
+		raw, present := values[column.Name]
+		if !present {
+			continue
+		}
+		if strings.TrimSpace(raw) == "" {
+			if column.PrimaryKey {
+				return fmt.Errorf("%w: primary key %s is required", ErrInvalidTableValue, column.Name)
+			}
+			if column.Required {
+				return fmt.Errorf("%w: %s is required", ErrInvalidTableValue, column.Name)
+			}
+			if !column.NotNull {
+				setColumns = append(setColumns, quoteIdentifier(column.Name)+" = NULL")
+				continue
+			}
+		}
+		value, err := tableColumnValue(column, raw)
+		if err != nil {
+			return err
+		}
+		setColumns = append(setColumns, quoteIdentifier(column.Name)+" = ?")
+		args = append(args, value)
+	}
+	if len(setColumns) == 0 {
+		return fmt.Errorf("%w: at least one editable value is required", ErrInvalidTableValue)
+	}
+	conditions, identityArgs, err := tableIdentityConditions(columns, identity)
+	if err != nil {
+		return err
+	}
+	args = append(args, identityArgs...)
+	if err := d.lockWrite(ctx); err != nil {
+		return fmt.Errorf("wait to update row in %s: %w", table, err)
+	}
+	defer d.writeMu.Unlock()
+	result, err := d.conn.ExecContext(ctx, "UPDATE "+quoteIdentifier(table)+" SET "+strings.Join(setColumns, ",")+" WHERE "+strings.Join(conditions, " AND "), args...)
+	if err != nil {
+		return fmt.Errorf("update row in %s: %w", table, err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("confirm update in %s: %w", table, err)
+	}
+	if changed != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (d *DB) DeleteTableRow(ctx context.Context, table string, identity map[string]string) error {
+	columns, err := d.TableColumns(ctx, table)
+	if err != nil {
+		return err
+	}
+	conditions, args, err := tableIdentityConditions(columns, identity)
+	if err != nil {
+		return err
+	}
+	if err := d.lockWrite(ctx); err != nil {
+		return fmt.Errorf("wait to delete row in %s: %w", table, err)
+	}
+	defer d.writeMu.Unlock()
+	result, err := d.conn.ExecContext(ctx, "DELETE FROM "+quoteIdentifier(table)+" WHERE "+strings.Join(conditions, " AND "), args...)
+	if err != nil {
+		return fmt.Errorf("delete row in %s: %w", table, err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("confirm delete in %s: %w", table, err)
+	}
+	if changed != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 type JobFilters struct {
 	Query               string
 	Location            string

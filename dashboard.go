@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"html/template"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -36,21 +38,67 @@ type dashboardPage struct {
 }
 
 type dashboardHome struct {
-	SavedOnly           bool
-	BookmarkCount       int
-	Query               string
-	Location            string
-	PostedAfter         string
-	PostedBefore        string
-	EmploymentType      string
-	WorkplaceType       string
-	IncludeDescriptions bool
-	SelectedProvider    string
-	SelectedCompany     string
-	SelectedJobKey      string
+	SavedOnly             bool
+	BookmarkCount         int
+	DataManagementEnabled bool
+	Tables                []string
+	DataView              bool
+	Data                  dashboardTablePage
+	Query                 string
+	Location              string
+	PostedAfter           string
+	PostedBefore          string
+	EmploymentType        string
+	WorkplaceType         string
+	IncludeDescriptions   bool
+	SelectedProvider      string
+	SelectedCompany       string
+	SelectedJobKey        string
 }
 
-var dashboardPageTemplate = template.Must(template.New("dashboard").Parse(`<!doctype html>
+type dashboardTablePage struct {
+	Tables        []string
+	Table         string
+	Columns       []db.TableColumn
+	Rows          []db.TableRow
+	Query         string
+	Page          int
+	TotalPages    int
+	Total         int
+	Notice        string
+	Error         string
+	Creating      bool
+	Editing       bool
+	DeleteConfirm bool
+	Row           db.TableRow
+}
+
+var dashboardPageTemplate = template.Must(template.New("dashboard").Funcs(template.FuncMap{
+	"tableName": func(value string) string {
+		return strings.ReplaceAll(value, "_", " ")
+	},
+	"identity": func(table string, columns []db.TableColumn, row db.TableRow) string {
+		return "/data/edit?" + tableIdentityValues(table, columns, row).Encode()
+	},
+	"deleteIdentity": func(table string, columns []db.TableColumn, row db.TableRow) string {
+		return "/data/delete/confirm?" + tableIdentityValues(table, columns, row).Encode()
+	},
+	"pageURL": func(table, query string, page int) string {
+		return "/?" + url.Values{"table": {table}, "q": {query}, "page": {strconv.Itoa(page)}}.Encode()
+	},
+	"field": func(row db.TableRow, name string) string {
+		if row == nil {
+			return ""
+		}
+		value, ok := row[name]
+		if !ok || value == nil {
+			return ""
+		}
+		return fmt.Sprint(value)
+	},
+	"add":      func(a, b int) int { return a + b },
+	"subtract": func(a, b int) int { return a - b },
+}).Parse(`<!doctype html>
 <html lang="en">
 <head>
 	<meta charset="utf-8">
@@ -64,16 +112,18 @@ var dashboardPageTemplate = template.Must(template.New("dashboard").Parse(`<!doc
 		body { margin: 0; background: var(--canvas); color: var(--ink); font: 14px/1.5 Inter, "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
 		a { color: inherit; }
 		.dashboard-shell { display: grid; width: 100%; height: 100vh; height: 100dvh; min-height: 0; grid-template-columns: 190px minmax(0, 1fr); overflow: hidden; }
-		.sidebar { display: flex; min-height: 0; flex-direction: column; gap: 1.5rem; overflow: hidden; padding: 1rem .7rem; background: #0b0c0e; border-right: 1px solid var(--line); }
-		.sidebar-label { margin: 0 .55rem .45rem; color: #71747c; font-size: .68rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-		.sidebar-nav { display: grid; gap: .2rem; }
-		.sidebar-link { display: flex; align-items: center; gap: .65rem; min-width: 0; padding: .55rem .6rem; border-radius: 6px; color: var(--muted); text-decoration: none; transition: background .15s, color .15s; }
+		.sidebar { display: flex; min-height: 0; flex-direction: column; gap: 1.35rem; overflow-y: auto; overflow-x: hidden; padding: .9rem .6rem 1.1rem; background: #0b0c0e; border-right: 1px solid var(--line); }
+		.sidebar-group { display: grid; gap: .3rem; min-height: 0; }
+		.sidebar-label { margin: 0 .55rem; color: #71747c; font-size: .66rem; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
+		.sidebar-nav { display: grid; gap: .12rem; }
+		.sidebar-link { position: relative; display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: .5rem; padding: .5rem .6rem; border-radius: 7px; color: var(--muted); font-weight: 500; text-decoration: none; transition: background .15s ease, color .15s ease; }
 		.sidebar-link:hover { background: var(--surface-hover); color: var(--ink); }
-		.sidebar-link.active { background: #202125; color: var(--ink); }
-		.sidebar-icon { width: 1rem; color: #858891; text-align: center; }
-		.sidebar-link.active .sidebar-icon { color: var(--accent); }
-		.count { min-width: 1.4rem; margin-left: auto; padding: .05rem .35rem; border-radius: 1rem; background: var(--surface-raised); color: var(--muted); text-align: center; font-size: .75rem; }
-		.sidebar-footer { margin-top: auto; padding: .6rem; color: #71747c; font-size: .75rem; }
+		.sidebar-link:active { background: #232428; }
+		.sidebar-link.active { background: var(--surface-raised); color: var(--ink); font-weight: 600; }
+		.sidebar-link.active::before { position: absolute; left: 0; top: 50%; width: 3px; height: 1.05rem; border-radius: 0 3px 3px 0; background: var(--accent); content: ""; transform: translateY(-50%); }
+		.sidebar-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+		.sidebar-sublink { padding-left: 1rem; font-size: .8rem; }
+		.count { min-width: 1.4rem; margin-left: auto; padding: .05rem .4rem; border-radius: 1rem; background: var(--surface-raised); color: var(--muted); text-align: center; font-size: .72rem; font-variant-numeric: tabular-nums; }
 		.dashboard-main { display: flex; min-width: 0; min-height: 0; height: 100vh; height: 100dvh; flex-direction: column; overflow: hidden; }
 		.search-panel { flex: 0 0 auto; padding: 1.25rem 1.25rem 1rem; border: 0; border-radius: 0; }
 		.search-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: .5rem; }
@@ -141,12 +191,14 @@ var dashboardPageTemplate = template.Must(template.New("dashboard").Parse(`<!doc
 		}
 		@media (max-width: 760px) {
 			.dashboard-shell { display: block; }
-			.sidebar { height: 3.5rem; min-height: 3.5rem; flex-direction: row; align-items: center; justify-content: space-between; gap: .5rem; padding: .5rem .85rem; border-right: 0; border-bottom: 1px solid var(--line); }
-			.sidebar-group { display: block; }
+			.sidebar { height: 3.5rem; min-height: 3.5rem; flex-direction: row; align-items: center; justify-content: flex-start; gap: .5rem; padding: .5rem .85rem; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; overflow-y: hidden; }
+			.sidebar-group { flex: 0 0 auto; display: block; }
 			.sidebar-label { display: none; }
-			.sidebar-footer { display: none; }
 			.sidebar-nav { display: flex; gap: .2rem; }
-			.sidebar-link { padding: .4rem .55rem; font-size: .78rem; }
+			.sidebar-link { padding: .4rem .6rem; font-size: .78rem; }
+			.sidebar-link.active { box-shadow: inset 0 -2px var(--accent); }
+			.sidebar-link.active::before { display: none; }
+			.sidebar-sublink { padding-left: .6rem; }
 			.dashboard-main { height: calc(100vh - 3.5rem); height: calc(100dvh - 3.5rem); min-height: 0; }
 			.dashboard-workspace { grid-template-columns: minmax(190px, .75fr) minmax(0, 1.25fr); }
 		}
@@ -160,6 +212,31 @@ var dashboardPageTemplate = template.Must(template.New("dashboard").Parse(`<!doc
 			.detail-heading { display: block; }
 			.detail-actions { margin-top: .85rem; }
 		}
+		.data-main { min-height: 0; flex: 1; overflow-y: auto; padding: 1.25rem; }
+		.data-main h1 { margin: 0; font-size: 1.35rem; letter-spacing: -.025em; }
+		.data-subhead { margin: .25rem 0 1rem; color: var(--muted); }
+		.data-main input, .data-main textarea { width: 100%; padding: .55rem .65rem; border: 1px solid var(--line); border-radius: 6px; background: #0d0e10; color: var(--ink); font: inherit; }
+		.data-main input:focus, .data-main textarea:focus { outline: 2px solid #91a0ff55; border-color: var(--accent); }
+		.data-main textarea { min-height: 5rem; }
+		.data-panel { margin: 1rem 0; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+		.data-panel h2 { margin: 0 0 .8rem; font-size: 1rem; }
+		.data-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .7rem; }
+		.data-fields label { display: grid; gap: .25rem; color: var(--muted); font-size: .78rem; }
+		.data-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+		.data-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin: .8rem 0; }
+		.data-notice, .data-error, .data-confirm { margin: .8rem 0; padding: .7rem .85rem; border: 1px solid var(--line); border-radius: 6px; }
+		.data-notice { color: #a9e3be; border-color: #294735; }
+		.data-error, .data-confirm { color: var(--danger); border-color: #58313a; }
+		.data-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+		.data-table { width: 100%; border-collapse: collapse; }
+		.data-table th, .data-table td { padding: .65rem .75rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+		.data-table th { color: var(--muted); font-size: .72rem; font-weight: 600; white-space: nowrap; }
+		.data-table td { font-size: .78rem; max-width: 22rem; overflow-wrap: anywhere; }
+		.data-row-actions { display: flex; flex-wrap: wrap; gap: .5rem; white-space: nowrap; }
+		.data-pagination { display: flex; align-items: center; justify-content: space-between; margin-top: .8rem; color: var(--muted); font-size: .78rem; }
+		.danger { color: var(--danger); border-color: #58313a; }
+		@media (max-width: 760px) { .data-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+		@media (max-width: 480px) { .data-fields { grid-template-columns: 1fr; } .data-toolbar { align-items: stretch; flex-direction: column; } }
 	</style>
 </head>
 <body>
@@ -168,14 +245,20 @@ var dashboardPageTemplate = template.Must(template.New("dashboard").Parse(`<!doc
 			<div class="sidebar-group">
 				<p class="sidebar-label">Workspace</p>
 				<nav class="sidebar-nav" aria-label="Job views">
-					<a class="sidebar-link {{if not .SavedOnly}}active{{end}}" href="/?saved=false"><span class="sidebar-icon">▦</span><span>All jobs</span></a>
-					<a class="sidebar-link {{if .SavedOnly}}active{{end}}" href="/?saved=true"><span class="sidebar-icon">☆</span><span>Saved</span><span id="bookmark-count" class="count"
+					<a class="sidebar-link {{if and (not .DataView) (not .SavedOnly)}}active{{end}}" href="/?saved=false"><span class="sidebar-text">All jobs</span></a>
+					<a class="sidebar-link {{if and (not .DataView) .SavedOnly}}active{{end}}" href="/?saved=true"><span class="sidebar-text">Saved</span><span id="bookmark-count" class="count"
 						hx-get="/bookmarks/count" hx-trigger="load, bookmarksChanged from:body" hx-swap="innerHTML">{{.BookmarkCount}}</span></a>
 				</nav>
 			</div>
-			<div class="sidebar-footer">Indexed roles · Local workspace</div>
+			{{if .DataManagementEnabled}}<div class="sidebar-group">
+				<p class="sidebar-label">Manage data</p>
+				<nav class="sidebar-nav" aria-label="Database tables">
+					{{range .Tables}}<a class="sidebar-link sidebar-sublink {{if and $.DataView (eq . $.Data.Table)}}active{{end}}" href="/?table={{.}}"><span class="sidebar-text">{{tableName .}}</span></a>{{end}}
+				</nav>
+			</div>{{end}}
 		</aside>
 		<main class="dashboard-main">
+		{{if .DataView}}{{template "data" .}}{{else}}
 		<form id="search-form" class="search-panel" action="/jobs" method="get"
 			hx-get="/jobs" hx-trigger="submit, keyup changed delay:350ms from:input, change from:input"
 			hx-target="#results" hx-swap="innerHTML" hx-push-url="true">
@@ -222,10 +305,39 @@ var dashboardPageTemplate = template.Must(template.New("dashboard").Parse(`<!doc
 			<section class="job-detail-pane" aria-live="polite"><p class="empty">Loading selected role…</p></section>
 			<aside class="properties-pane"><p class="muted">Job properties</p></aside>
 		</section>
+		{{end}}
 		</main>
 		</div>
 </body>
-</html>`))
+</html>
+
+{{define "data"}}<div class="data-main">
+	<h1>Manage database data</h1>
+	<p class="data-subhead">{{tableName .Data.Table}} · configured local or Turso database</p>
+	{{if .Data.Notice}}<div class="data-notice" role="status">{{.Data.Notice}}</div>{{end}}
+	{{if .Data.Error}}<div class="data-error" role="alert">{{.Data.Error}}</div>{{end}}
+	{{if .Data.DeleteConfirm}}
+		<section class="data-panel"><h2>Delete row?</h2><p class="data-confirm">This permanently removes the selected row from {{tableName .Data.Table}}.</p>
+			{{range .Data.Columns}}{{if .PrimaryKey}}<p><strong>{{.Name}}</strong>: {{field $.Data.Row .Name}}</p>{{end}}{{end}}
+			<form method="post" action="/data" class="data-actions"><input type="hidden" name="action" value="delete"><input type="hidden" name="table" value="{{.Data.Table}}">
+				{{range .Data.Columns}}{{if .PrimaryKey}}<input type="hidden" name="key_{{.Name}}" value="{{field $.Data.Row .Name}}">{{end}}{{end}}
+				<button class="danger" type="submit">Delete row</button><a class="button" href="/?table={{.Data.Table}}">Cancel</a></form></section>
+	{{else if or .Data.Creating .Data.Editing}}
+		<section class="data-panel"><h2>{{if .Data.Editing}}Edit row{{else}}Add row{{end}}</h2>
+			{{if .Data.Editing}}<p class="data-subhead">Changing a primary key does not update references in other tables.</p>{{end}}
+			<form method="post" action="/data" autocomplete="off"><input type="hidden" name="action" value="{{if .Data.Editing}}update{{else}}create{{end}}"><input type="hidden" name="table" value="{{.Data.Table}}">
+				<div class="data-fields">{{range .Data.Columns}}
+					<label>{{.Name}}{{if .Required}} <span title="Required">*</span>{{end}}{{if and $.Data.Editing .PrimaryKey}}<input type="hidden" name="key_{{.Name}}" value="{{field $.Data.Row .Name}}">{{end}}<input name="{{.Name}}" value="{{field $.Data.Row .Name}}" {{if and .Required $.Data.Creating}}required{{end}}></label>
+				{{end}}</div><p class="data-actions"><button class="primary" type="submit">{{if .Data.Editing}}Save changes{{else}}Add row{{end}}</button><a class="button" href="/?table={{.Data.Table}}">Cancel</a></p>
+			</form></section>
+	{{end}}
+	<div class="data-toolbar"><form method="get" action="/" class="data-actions"><input type="hidden" name="table" value="{{.Data.Table}}"><input type="search" name="q" value="{{.Data.Query}}" placeholder="Search this table..."><button type="submit">Search</button></form><a class="button" href="/?table={{.Data.Table}}&new=true">Add row</a></div>
+	<p class="data-subhead">{{.Data.Total}} rows</p><div class="data-table-wrap"><table class="data-table"><thead><tr>{{range .Data.Columns}}<th>{{.Name}}</th>{{end}}<th>Actions</th></tr></thead><tbody>
+		{{range $row := .Data.Rows}}<tr>{{range $.Data.Columns}}<td>{{field $row .Name}}</td>{{end}}<td class="data-row-actions"><a class="button" href="{{identity $.Data.Table $.Data.Columns $row}}&edit=true">Edit</a> <a class="button" href="{{deleteIdentity $.Data.Table $.Data.Columns $row}}">Delete</a></td></tr>
+		{{else}}<tr><td class="empty" colspan="99">No rows found.</td></tr>{{end}}
+	</tbody></table></div>
+	<div class="data-pagination">{{if gt .Data.Page 1}}<a class="button" href="{{pageURL .Data.Table .Data.Query (subtract .Data.Page 1)}}">← Prev</a>{{else}}<span></span>{{end}}<span>Page {{.Data.Page}} of {{.Data.TotalPages}}</span>{{if lt .Data.Page .Data.TotalPages}}<a class="button" href="{{pageURL .Data.Table .Data.Query (add .Data.Page 1)}}">Next →</a>{{else}}<span></span>{{end}}</div>
+</div>{{end}}`))
 
 var dashboardResultsTemplate = template.Must(template.New("dashboard-results").Funcs(template.FuncMap{
 	"add":      func(a, b int) int { return a + b },
@@ -399,8 +511,342 @@ func selectDashboardJob(jobs []db.Job, query url.Values) (db.Job, bool) {
 	return jobs[0], true
 }
 
+func dashboardDataEnabled(address string) bool {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	return dashboardHostnameIsLoopback(host)
+}
+
+func dashboardHostnameIsLoopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func dashboardRequestHostIsLoopback(hostport string) bool {
+	parsed, err := url.Parse("//" + hostport)
+	return err == nil && parsed.Host == hostport && parsed.Path == "" &&
+		dashboardHostnameIsLoopback(parsed.Hostname())
+}
+
+func dashboardPageNumber(raw string) int {
+	page, err := strconv.Atoi(raw)
+	if err != nil || page < 1 {
+		return 1
+	}
+	if page > 1_000_000 {
+		return 1_000_000
+	}
+	return page
+}
+
+func dashboardSameOrigin(r *http.Request) bool {
+	if !dashboardRequestHostIsLoopback(r.Host) {
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") &&
+		dashboardRequestHostIsLoopback(parsed.Host) && strings.EqualFold(parsed.Host, r.Host)
+}
+
+func genericDataPage(database *db.DB, ctx context.Context, table, query string, pageNumber int) (dashboardTablePage, error) {
+	tables := database.ManagedTableNames()
+	if table == "" {
+		table = "provider_companies"
+	}
+	rows, columns, total, err := database.ListTableRows(ctx, table, query, 50, (pageNumber-1)*50)
+	if err != nil {
+		return dashboardTablePage{}, err
+	}
+	totalPages := (total + 49) / 50
+	if totalPages == 0 {
+		totalPages = 1
+	}
+	if pageNumber > totalPages {
+		pageNumber = totalPages
+		rows, _, total, err = database.ListTableRows(ctx, table, query, 50, (pageNumber-1)*50)
+		if err != nil {
+			return dashboardTablePage{}, err
+		}
+	}
+	return dashboardTablePage{
+		Tables: tables, Table: table, Columns: columns, Rows: rows,
+		Query: query, Page: pageNumber, TotalPages: totalPages, Total: total,
+	}, nil
+}
+
+func dashboardDataView(database *db.DB, ctx context.Context, query url.Values) (dashboardTablePage, error) {
+	page, err := genericDataPage(database, ctx, query.Get("table"), query.Get("q"), dashboardPageNumber(query.Get("page")))
+	if err != nil {
+		return dashboardTablePage{}, err
+	}
+	page.Notice = query.Get("notice")
+	page.Creating = query.Get("new") == "true"
+	return page, nil
+}
+
+func tableIdentityValues(table string, columns []db.TableColumn, row db.TableRow) url.Values {
+	values := url.Values{"table": {table}}
+	for _, column := range columns {
+		if !column.PrimaryKey {
+			continue
+		}
+		value, ok := row[column.Name]
+		if !ok || value == nil {
+			continue
+		}
+		values.Set(column.Name, fmt.Sprint(value))
+	}
+	return values
+}
+
+func dashboardTableIdentity(values url.Values, columns []db.TableColumn) map[string]string {
+	identity := map[string]string{}
+	for _, column := range columns {
+		if !column.PrimaryKey {
+			continue
+		}
+		if raw, ok := values[column.Name]; ok && len(raw) > 0 {
+			identity[column.Name] = raw[0]
+		}
+	}
+	return identity
+}
+
+func dashboardTableFormValues(form url.Values, columns []db.TableColumn) (values, identity map[string]string) {
+	values = make(map[string]string, len(columns))
+	identity = make(map[string]string, len(columns))
+	for _, column := range columns {
+		if raw, ok := form[column.Name]; ok && len(raw) > 0 {
+			values[column.Name] = raw[0]
+		}
+		if !column.PrimaryKey {
+			continue
+		}
+		if raw, ok := form["key_"+column.Name]; ok && len(raw) > 0 {
+			identity[column.Name] = raw[0]
+		}
+	}
+	return values, identity
+}
+
+func tableRowFromForm(identity, values map[string]string) db.TableRow {
+	row := make(db.TableRow, len(identity)+len(values))
+	for name, value := range identity {
+		row[name] = value
+	}
+	for name, value := range values {
+		row[name] = value
+	}
+	return row
+}
+
+func dashboardTableWriteError(err error) (int, string) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return http.StatusNotFound, "That row no longer exists."
+	case errors.Is(err, db.ErrInvalidTableValue):
+		return http.StatusBadRequest, strings.TrimPrefix(err.Error(), db.ErrInvalidTableValue.Error()+": ")
+	}
+	message := strings.ToLower(err.Error())
+	if strings.Contains(message, "unique constraint") || strings.Contains(message, "constraint failed") {
+		return http.StatusConflict, "A row with that key or unique value already exists."
+	}
+	return http.StatusInternalServerError, "Could not save the row."
+}
+
+func dashboardTableReadStatus(err error) int {
+	if strings.Contains(err.Error(), "not managed") || errors.Is(err, db.ErrInvalidTableValue) {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
+}
+
+func renderDashboardTablePage(w http.ResponseWriter, ctx context.Context, database *db.DB, page dashboardTablePage, status int) {
+	count, err := database.BookmarkCount(ctx)
+	if err != nil {
+		log.Printf("count bookmarks: %v", err)
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if status != 0 {
+		w.WriteHeader(status)
+	}
+	if err := dashboardPageTemplate.Execute(w, dashboardHome{
+		BookmarkCount:         count,
+		DataManagementEnabled: true,
+		Tables:                database.ManagedTableNames(),
+		DataView:              true,
+		Data:                  page,
+	}); err != nil {
+		log.Printf("render database data page: %v", err)
+	}
+}
+
+func dashboardTableHandler(database *db.DB) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/data", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			page, err := dashboardDataView(database, r.Context(), r.URL.Query())
+			if err != nil {
+				http.Error(w, err.Error(), dashboardTableReadStatus(err))
+				return
+			}
+			renderDashboardTablePage(w, r.Context(), database, page, 0)
+		case http.MethodPost:
+			handleDashboardTablePost(w, r, database)
+		default:
+			w.Header().Set("Allow", "GET, POST")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+	mux.HandleFunc("/data/edit", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		table := r.URL.Query().Get("table")
+		columns, err := database.TableColumns(r.Context(), table)
+		if err != nil {
+			http.Error(w, err.Error(), dashboardTableReadStatus(err))
+			return
+		}
+		identity := dashboardTableIdentity(r.URL.Query(), columns)
+		row, columns, err := database.GetTableRow(r.Context(), table, identity)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), dashboardTableReadStatus(err))
+			return
+		}
+		page, err := genericDataPage(database, r.Context(), table, "", 1)
+		if err != nil {
+			http.Error(w, err.Error(), dashboardTableReadStatus(err))
+			return
+		}
+		page.Columns = columns
+		page.Row = row
+		page.Editing = true
+		renderDashboardTablePage(w, r.Context(), database, page, 0)
+	})
+	mux.HandleFunc("/data/delete/confirm", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		table := r.URL.Query().Get("table")
+		columns, err := database.TableColumns(r.Context(), table)
+		if err != nil {
+			http.Error(w, err.Error(), dashboardTableReadStatus(err))
+			return
+		}
+		identity := dashboardTableIdentity(r.URL.Query(), columns)
+		row, columns, err := database.GetTableRow(r.Context(), table, identity)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), dashboardTableReadStatus(err))
+			return
+		}
+		page, err := genericDataPage(database, r.Context(), table, "", 1)
+		if err != nil {
+			http.Error(w, err.Error(), dashboardTableReadStatus(err))
+			return
+		}
+		page.Columns = columns
+		page.Row = row
+		page.DeleteConfirm = true
+		renderDashboardTablePage(w, r.Context(), database, page, 0)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !dashboardRequestHostIsLoopback(r.Host) {
+			http.Error(w, "data management is available only through a loopback host", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func handleDashboardTablePost(w http.ResponseWriter, r *http.Request, database *db.DB) {
+	if !dashboardSameOrigin(r) {
+		http.Error(w, "cross-origin data changes are not allowed", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form submission", http.StatusBadRequest)
+		return
+	}
+	table := r.Form.Get("table")
+	action := r.Form.Get("action")
+	if action != "create" && action != "update" && action != "delete" {
+		http.Error(w, "unsupported data action", http.StatusBadRequest)
+		return
+	}
+	columns, err := database.TableColumns(r.Context(), table)
+	if err != nil {
+		http.Error(w, err.Error(), dashboardTableReadStatus(err))
+		return
+	}
+	values, identity := dashboardTableFormValues(r.Form, columns)
+	switch action {
+	case "create":
+		err = database.CreateTableRow(r.Context(), table, values)
+	case "update":
+		err = database.UpdateTableRow(r.Context(), table, identity, values)
+	case "delete":
+		err = database.DeleteTableRow(r.Context(), table, identity)
+	}
+	if err != nil {
+		status, message := dashboardTableWriteError(err)
+		if status >= http.StatusInternalServerError {
+			log.Printf("%s row in %s: %v", action, table, err)
+		}
+		page, pageErr := genericDataPage(database, r.Context(), table, "", 1)
+		if pageErr != nil {
+			http.Error(w, message, status)
+			return
+		}
+		page.Error = message
+		if action != "delete" {
+			page.Creating = action == "create"
+			page.Editing = action == "update"
+			page.Row = tableRowFromForm(identity, values)
+		}
+		renderDashboardTablePage(w, r.Context(), database, page, status)
+		return
+	}
+	message := "Row updated."
+	if action == "create" {
+		message = "Row added."
+	} else if action == "delete" {
+		message = "Row deleted."
+	}
+	http.Redirect(w, r, "/?"+url.Values{"table": {table}, "notice": {message}}.Encode(), http.StatusSeeOther)
+}
+
 func serveDashboard(ctx context.Context, database *db.DB, address string) error {
 	mux := http.NewServeMux()
+	dataManagementEnabled := dashboardDataEnabled(address)
+	if dataManagementEnabled {
+		dataHandler := dashboardTableHandler(database)
+		mux.Handle("/data", dataHandler)
+		mux.Handle("/data/", dataHandler)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -413,20 +859,38 @@ func serveDashboard(ctx context.Context, database *db.DB, address string) error 
 			log.Printf("count bookmarks: %v", err)
 			return
 		}
-		if err := dashboardPageTemplate.Execute(w, dashboardHome{
-			SavedOnly:           r.URL.Query().Get("saved") == "true",
-			BookmarkCount:       count,
-			Query:               r.URL.Query().Get("q"),
-			Location:            r.URL.Query().Get("location"),
-			PostedAfter:         r.URL.Query().Get("posted_after"),
-			PostedBefore:        r.URL.Query().Get("posted_before"),
-			EmploymentType:      r.URL.Query().Get("employment"),
-			WorkplaceType:       r.URL.Query().Get("workplace"),
-			IncludeDescriptions: r.URL.Query().Get("details") == "true",
-			SelectedProvider:    r.URL.Query().Get("selected_provider"),
-			SelectedCompany:     r.URL.Query().Get("selected_company"),
-			SelectedJobKey:      r.URL.Query().Get("selected_job"),
-		}); err != nil {
+		home := dashboardHome{
+			SavedOnly:             r.URL.Query().Get("saved") == "true",
+			BookmarkCount:         count,
+			DataManagementEnabled: dataManagementEnabled,
+			Query:                 r.URL.Query().Get("q"),
+			Location:              r.URL.Query().Get("location"),
+			PostedAfter:           r.URL.Query().Get("posted_after"),
+			PostedBefore:          r.URL.Query().Get("posted_before"),
+			EmploymentType:        r.URL.Query().Get("employment"),
+			WorkplaceType:         r.URL.Query().Get("workplace"),
+			IncludeDescriptions:   r.URL.Query().Get("details") == "true",
+			SelectedProvider:      r.URL.Query().Get("selected_provider"),
+			SelectedCompany:       r.URL.Query().Get("selected_company"),
+			SelectedJobKey:        r.URL.Query().Get("selected_job"),
+		}
+		if dataManagementEnabled {
+			home.Tables = database.ManagedTableNames()
+			if table := r.URL.Query().Get("table"); table != "" {
+				if !dashboardRequestHostIsLoopback(r.Host) {
+					http.Error(w, "data management is available only through a loopback host", http.StatusForbidden)
+					return
+				}
+				page, pageErr := dashboardDataView(database, r.Context(), r.URL.Query())
+				if pageErr != nil {
+					http.Error(w, pageErr.Error(), dashboardTableReadStatus(pageErr))
+					return
+				}
+				home.DataView = true
+				home.Data = page
+			}
+		}
+		if err := dashboardPageTemplate.Execute(w, home); err != nil {
 			log.Printf("render dashboard page: %v", err)
 		}
 	})
@@ -451,7 +915,9 @@ func serveDashboard(ctx context.Context, database *db.DB, address string) error 
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			if err := dashboardPageTemplate.Execute(w, dashboardHome{
 				SavedOnly: savedOnly, BookmarkCount: count, Query: query,
-				Location: filters.Location, PostedAfter: filters.PostedAfter,
+				DataManagementEnabled: dataManagementEnabled,
+				Tables:                database.ManagedTableNames(),
+				Location:              filters.Location, PostedAfter: filters.PostedAfter,
 				PostedBefore: filters.PostedBefore, EmploymentType: filters.EmploymentType,
 				WorkplaceType: filters.WorkplaceType, IncludeDescriptions: includeDescriptions,
 				SelectedProvider: r.URL.Query().Get("selected_provider"),

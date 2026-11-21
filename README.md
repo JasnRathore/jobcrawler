@@ -251,6 +251,18 @@ across providers and supports:
 - Select a role to view its description and properties in the dashboard panes
 - Open the original listing and application links
 
+The dashboard includes **Manage data** for searching, adding, editing, and
+deleting rows in every operational database table, including discovered provider
+companies and crawler update checkpoint/run state. The sidebar lists each managed
+table as a sub-section so you can switch tables without leaving the dashboard.
+Indexed jobs, bookmarks,
+and FTS/index tables are excluded. Primary keys are editable, but changing one
+does not update references in other tables. Data-management routes are enabled
+only when the dashboard binds to loopback (`localhost`, `127.0.0.1`, or `::1`);
+they are disabled for non-loopback `--addr` values. Manual edits apply to the
+same local or remote Turso database used by the crawler and may be replaced by a
+later job refresh.
+
 To listen on another address or port, use `--addr`. The previous `--browse`
 flag remains available as a deprecated alias for `--dashboard`:
 

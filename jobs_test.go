@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -364,6 +366,341 @@ func TestDashboardTemplateRendersWorkspace(t *testing.T) {
 	} {
 		if strings.Contains(html, removed) {
 			t.Errorf("dashboard shell still contains removed element %q:\n%s", removed, html)
+		}
+	}
+}
+
+func TestDashboardDataManagementLinkIsLoopbackOnly(t *testing.T) {
+	for _, tt := range []struct {
+		address string
+		want    bool
+	}{
+		{address: "127.0.0.1:8080", want: true},
+		{address: "[::1]:8080", want: true},
+		{address: "localhost:8080", want: true},
+		{address: "0.0.0.0:8080", want: false},
+		{address: ":8080", want: false},
+		{address: "192.0.2.10:8080", want: false},
+	} {
+		if got := dashboardDataEnabled(tt.address); got != tt.want {
+			t.Errorf("dashboardDataEnabled(%q) = %t, want %t", tt.address, got, tt.want)
+		}
+	}
+
+	var page bytes.Buffer
+	if err := dashboardPageTemplate.Execute(&page, dashboardHome{DataManagementEnabled: true, Tables: []string{"provider_companies"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page.String(), `href="/?table=provider_companies"`) {
+		t.Fatal("loopback dashboard did not render the data-management link")
+	}
+	page.Reset()
+	if err := dashboardPageTemplate.Execute(&page, dashboardHome{Tables: []string{"provider_companies"}}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(page.String(), `href="/?table=provider_companies"`) {
+		t.Fatal("dashboard rendered the data-management link when disabled")
+	}
+}
+
+func TestDashboardDataViewRendersInShell(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.New(ctx, filepath.Join(t.TempDir(), "dashboard-data-view.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.CreateTableRow(ctx, "provider_companies", map[string]string{"provider": "lever", "name": "acme"}); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := dashboardDataView(database, ctx, url.Values{
+		"table": {"provider_companies"}, "q": {"acme"}, "notice": {"Row added."},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Table != "provider_companies" || page.Notice != "Row added." || page.Query != "acme" || len(page.Rows) != 1 {
+		t.Fatalf("data view = %+v", page)
+	}
+
+	var body bytes.Buffer
+	if err := dashboardPageTemplate.Execute(&body, dashboardHome{
+		BookmarkCount:         0,
+		DataManagementEnabled: true,
+		Tables:                database.ManagedTableNames(),
+		DataView:              true,
+		Data:                  page,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	html := body.String()
+	for _, want := range []string{
+		"Manage database data", "provider companies", "acme", "Row added.",
+		`href="/?table=job_update_runs"`, `value="acme"`, "Page 1 of 1",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("data view missing %q in %s", want, html)
+		}
+	}
+	if strings.Contains(html, "Job properties") {
+		t.Fatal("data view rendered the jobs workspace alongside the table")
+	}
+}
+
+func dashboardFormRequest(method, target string, form url.Values, origin string) *http.Request {
+	var request *http.Request
+	if form == nil {
+		request = httptest.NewRequest(method, target, nil)
+	} else {
+		request = httptest.NewRequest(method, target, strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	request.Host = "localhost:8080"
+	if origin != "" {
+		request.Header.Set("Origin", origin)
+	}
+	return request
+}
+
+func TestDashboardTableHandlerCRUD(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.New(ctx, filepath.Join(t.TempDir(), "dashboard-data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	handler := dashboardTableHandler(database)
+
+	listResponse := httptest.NewRecorder()
+	handler.ServeHTTP(listResponse, dashboardFormRequest(http.MethodGet, "/data?table=provider_companies", nil, ""))
+	if listResponse.Code != http.StatusOK {
+		t.Fatalf("list status = %d, body %s", listResponse.Code, listResponse.Body.String())
+	}
+	body := listResponse.Body.String()
+	for _, want := range []string{"Manage database data", "provider companies", "job update runs", "indexed_jobs"} {
+		if want == "indexed_jobs" {
+			if strings.Contains(body, "indexed_jobs") {
+				t.Fatalf("table navigation exposed indexed_jobs: %s", body)
+			}
+			continue
+		}
+		if !strings.Contains(body, want) {
+			t.Fatalf("list page missing %q", want)
+		}
+	}
+
+	create := url.Values{
+		"action": {"create"}, "table": {"provider_companies"},
+		"provider": {"lever"}, "name": {"acme"},
+	}
+	createResponse := httptest.NewRecorder()
+	handler.ServeHTTP(createResponse, dashboardFormRequest(http.MethodPost, "/data", create, "http://localhost:8080"))
+	if createResponse.Code != http.StatusSeeOther {
+		t.Fatalf("create status = %d, body %s; want redirect", createResponse.Code, createResponse.Body.String())
+	}
+	row, _, err := database.GetTableRow(ctx, "provider_companies", map[string]string{"provider": "lever", "name": "acme"})
+	if err != nil || row["name"] != "acme" {
+		t.Fatalf("created row = %+v, err %v", row, err)
+	}
+
+	duplicateResponse := httptest.NewRecorder()
+	handler.ServeHTTP(duplicateResponse, dashboardFormRequest(http.MethodPost, "/data", create, "http://localhost:8080"))
+	if duplicateResponse.Code != http.StatusConflict ||
+		!strings.Contains(duplicateResponse.Body.String(), "already exists") {
+		t.Fatalf("duplicate create status=%d body=%s", duplicateResponse.Code, duplicateResponse.Body.String())
+	}
+
+	companyList := httptest.NewRecorder()
+	handler.ServeHTTP(companyList, dashboardFormRequest(http.MethodGet, "/data?table=provider_companies", nil, ""))
+	if companyList.Code != http.StatusOK ||
+		!strings.Contains(companyList.Body.String(), "/data/edit?") ||
+		!strings.Contains(companyList.Body.String(), "table=provider_companies") {
+		t.Fatalf("provider company table did not render an edit action: status=%d body=%s",
+			companyList.Code, companyList.Body.String())
+	}
+
+	companyEdit := httptest.NewRecorder()
+	handler.ServeHTTP(companyEdit, dashboardFormRequest(http.MethodGet,
+		"/data/edit?table=provider_companies&provider=lever&name=acme", nil, ""))
+	if companyEdit.Code != http.StatusOK ||
+		!strings.Contains(companyEdit.Body.String(), `value="acme"`) ||
+		!strings.Contains(companyEdit.Body.String(), "does not update references") {
+		t.Fatalf("company edit response status=%d body=%s", companyEdit.Code, companyEdit.Body.String())
+	}
+	companyUpdate := url.Values{
+		"action": {"update"}, "table": {"provider_companies"},
+		"key_provider": {"lever"}, "key_name": {"acme"},
+		"provider": {"lever"}, "name": {"acme-renamed"},
+	}
+	companyUpdateResponse := httptest.NewRecorder()
+	handler.ServeHTTP(companyUpdateResponse, dashboardFormRequest(http.MethodPost, "/data", companyUpdate, "http://localhost:8080"))
+	if companyUpdateResponse.Code != http.StatusSeeOther {
+		t.Fatalf("company update status = %d, body %s; want redirect", companyUpdateResponse.Code, companyUpdateResponse.Body.String())
+	}
+	row, _, err = database.GetTableRow(ctx, "provider_companies", map[string]string{"provider": "lever", "name": "acme-renamed"})
+	if err != nil || row["name"] != "acme-renamed" {
+		t.Fatalf("renamed company row = %+v, err %v", row, err)
+	}
+
+	if err := database.CreateTableRow(ctx, "job_update_runs", map[string]string{
+		"run_id": "run-1", "status": "running", "target_count": "2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	editResponse := httptest.NewRecorder()
+	handler.ServeHTTP(editResponse, dashboardFormRequest(http.MethodGet,
+		"/data/edit?table=job_update_runs&run_id=run-1", nil, ""))
+	if editResponse.Code != http.StatusOK ||
+		!strings.Contains(editResponse.Body.String(), `value="running"`) ||
+		!strings.Contains(editResponse.Body.String(), "Edit row") {
+		t.Fatalf("edit response status=%d body=%s", editResponse.Code, editResponse.Body.String())
+	}
+
+	update := url.Values{
+		"action": {"update"}, "table": {"job_update_runs"},
+		"key_run_id": {"run-1"}, "run_id": {"run-1"},
+		"status": {"complete"}, "target_count": {"2"},
+	}
+	updateResponse := httptest.NewRecorder()
+	handler.ServeHTTP(updateResponse, dashboardFormRequest(http.MethodPost, "/data", update, "http://localhost:8080"))
+	if updateResponse.Code != http.StatusSeeOther {
+		t.Fatalf("update status = %d, body %s; want redirect", updateResponse.Code, updateResponse.Body.String())
+	}
+	row, _, err = database.GetTableRow(ctx, "job_update_runs", map[string]string{"run_id": "run-1"})
+	if err != nil || row["status"] != "complete" {
+		t.Fatalf("updated row = %+v, err %v", row, err)
+	}
+
+	confirmResponse := httptest.NewRecorder()
+	handler.ServeHTTP(confirmResponse, dashboardFormRequest(http.MethodGet,
+		"/data/delete/confirm?table=job_update_runs&run_id=run-1", nil, ""))
+	if confirmResponse.Code != http.StatusOK ||
+		!strings.Contains(confirmResponse.Body.String(), "Delete row?") ||
+		!strings.Contains(confirmResponse.Body.String(), "run-1") {
+		t.Fatalf("delete confirmation status=%d body=%s", confirmResponse.Code, confirmResponse.Body.String())
+	}
+
+	deleteForm := url.Values{
+		"action": {"delete"}, "table": {"job_update_runs"},
+		"key_run_id": {"run-1"},
+	}
+	crossOrigin := httptest.NewRecorder()
+	handler.ServeHTTP(crossOrigin, dashboardFormRequest(http.MethodPost, "/data", deleteForm, "https://attacker.test"))
+	if crossOrigin.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin delete status = %d, want forbidden", crossOrigin.Code)
+	}
+	if _, _, err := database.GetTableRow(ctx, "job_update_runs", map[string]string{"run_id": "run-1"}); err != nil {
+		t.Fatalf("cross-origin request changed the row: %v", err)
+	}
+
+	deleteResponse := httptest.NewRecorder()
+	handler.ServeHTTP(deleteResponse, dashboardFormRequest(http.MethodPost, "/data", deleteForm, "http://localhost:8080"))
+	if deleteResponse.Code != http.StatusSeeOther {
+		t.Fatalf("delete status = %d, body %s; want redirect", deleteResponse.Code, deleteResponse.Body.String())
+	}
+	if _, _, err := database.GetTableRow(ctx, "job_update_runs", map[string]string{"run_id": "run-1"}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("deleted row lookup error = %v, want not found", err)
+	}
+}
+
+func TestDashboardTableHandlerValidation(t *testing.T) {
+	database, err := db.New(context.Background(), filepath.Join(t.TempDir(), "dashboard-data-errors.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	handler := dashboardTableHandler(database)
+
+	missingRequired := url.Values{
+		"action": {"create"}, "table": {"provider_companies"}, "provider": {"lever"},
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, dashboardFormRequest(http.MethodPost, "/data", missingRequired, "http://localhost:8080"))
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "name is required") {
+		t.Fatalf("missing required status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	badInteger := url.Values{
+		"action": {"create"}, "table": {"brute_checkpoints"}, "provider": {"lever"},
+		"min_length": {"1"}, "max_length": {"4"}, "alphabet": {"abc"},
+		"next_index": {"nope"}, "total": {"10"},
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, dashboardFormRequest(http.MethodPost, "/data", badInteger, "http://localhost:8080"))
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "whole number") {
+		t.Fatalf("bad integer status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	for _, table := range []string{"indexed_jobs", "indexed_bookmarks", "indexed_jobs_fts", "sqlite_master"} {
+		response = httptest.NewRecorder()
+		handler.ServeHTTP(response, dashboardFormRequest(http.MethodGet, "/data?table="+url.QueryEscape(table), nil, ""))
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("GET table %q status = %d, want 400", table, response.Code)
+		}
+		form := url.Values{"action": {"create"}, "table": {table}, "title": {"blocked"}}
+		response = httptest.NewRecorder()
+		handler.ServeHTTP(response, dashboardFormRequest(http.MethodPost, "/data", form, "http://localhost:8080"))
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("POST table %q status = %d, want 400", table, response.Code)
+		}
+	}
+}
+
+func TestDashboardTableHandlerRejectsInvalidMethodsAndMissingRows(t *testing.T) {
+	database, err := db.New(context.Background(), filepath.Join(t.TempDir(), "dashboard-data-methods.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	handler := dashboardTableHandler(database)
+
+	for _, tt := range []struct {
+		method string
+		path   string
+		want   int
+	}{
+		{method: http.MethodPut, path: "/data", want: http.StatusMethodNotAllowed},
+		{method: http.MethodPost, path: "/data/edit", want: http.StatusMethodNotAllowed},
+		{method: http.MethodPost, path: "/data/delete/confirm", want: http.StatusMethodNotAllowed},
+		{method: http.MethodGet, path: "/data/edit?table=provider_companies", want: http.StatusBadRequest},
+		{method: http.MethodGet, path: "/data/edit?table=provider_companies&provider=lever&name=acme", want: http.StatusNotFound},
+		{method: http.MethodGet, path: "/data/edit?table=job_update_runs&run_id=missing", want: http.StatusNotFound},
+		{method: http.MethodGet, path: "/data/delete/confirm?table=job_update_runs&run_id=missing", want: http.StatusNotFound},
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, dashboardFormRequest(tt.method, tt.path, nil, ""))
+		if response.Code != tt.want {
+			t.Errorf("%s %s status = %d, want %d", tt.method, tt.path, response.Code, tt.want)
+		}
+	}
+
+	remoteHostRequest := httptest.NewRequest(http.MethodGet, "/data", nil)
+	remoteHostRequest.Host = "attacker.test"
+	remoteHostResponse := httptest.NewRecorder()
+	handler.ServeHTTP(remoteHostResponse, remoteHostRequest)
+	if remoteHostResponse.Code != http.StatusForbidden {
+		t.Errorf("remote Host data request status = %d, want forbidden", remoteHostResponse.Code)
+	}
+}
+
+func TestDashboardSameOriginRequiresLoopbackHost(t *testing.T) {
+	for _, tt := range []struct {
+		host   string
+		origin string
+		want   bool
+	}{
+		{host: "localhost:8080", origin: "http://localhost:8080", want: true},
+		{host: "127.0.0.1:8080", origin: "http://127.0.0.1:8080", want: true},
+		{host: "attacker.test", origin: "http://attacker.test", want: false},
+		{host: "localhost:8080", origin: "https://attacker.test", want: false},
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/data", nil)
+		request.Host = tt.host
+		request.Header.Set("Origin", tt.origin)
+		if got := dashboardSameOrigin(request); got != tt.want {
+			t.Errorf("dashboardSameOrigin(%q, %q) = %t, want %t", tt.host, tt.origin, got, tt.want)
 		}
 	}
 }
