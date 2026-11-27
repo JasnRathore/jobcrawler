@@ -169,6 +169,9 @@ func TestDashboardRunsHandlerGuards(t *testing.T) {
 		!strings.Contains(page.Body.String(), "Discover companies") {
 		t.Fatalf("runs page status=%d body=%s", page.Code, page.Body.String())
 	}
+	if !strings.Contains(page.Body.String(), "htmx:beforeSwap") {
+		t.Fatal("runs page is missing the log scroll-preservation hook")
+	}
 
 	remote := httptest.NewRequest(http.MethodGet, "/runs", nil)
 	remote.Host = "192.0.2.10:8080"

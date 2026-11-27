@@ -462,6 +462,49 @@ var dashboardPageTemplate = template.Must(template.New("dashboard").Funcs(templa
 			</div>
 		</form>
 	</details>
+
+	<script>
+	(function () {
+		var stickToBottom = true;
+		var savedTop = 0;
+		function logElement() {
+			return document.querySelector('#run-panel .run-log');
+		}
+		function nearBottom(el) {
+			return el.scrollHeight - el.scrollTop - el.clientHeight < 12;
+		}
+		// Remember whether the reader is following the newest output. Capture
+		// phase catches scroll events from the log itself, which do not bubble.
+		document.addEventListener('scroll', function (event) {
+			var el = logElement();
+			if (el && event.target === el) {
+				stickToBottom = nearBottom(el);
+			}
+		}, true);
+		// The poll replaces the whole panel, so preserve the log position:
+		// stay pinned to the newest line when it was at the bottom, otherwise
+		// restore the reader's place instead of snapping back to the start.
+		document.addEventListener('htmx:beforeSwap', function () {
+			var el = logElement();
+			if (!el) {
+				return;
+			}
+			stickToBottom = nearBottom(el);
+			savedTop = el.scrollTop;
+		});
+		document.addEventListener('htmx:afterSwap', function () {
+			var el = logElement();
+			if (!el) {
+				return;
+			}
+			el.scrollTop = stickToBottom ? el.scrollHeight : savedTop;
+		});
+		var initial = logElement();
+		if (initial) {
+			initial.scrollTop = initial.scrollHeight;
+		}
+	})();
+	</script>
 </div>{{end}}`))
 
 var dashboardResultsTemplate = template.Must(template.New("dashboard-results").Funcs(template.FuncMap{
