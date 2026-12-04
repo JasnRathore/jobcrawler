@@ -194,7 +194,7 @@ func TestManagedTableCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if total != 1 || len(rows) != 1 || len(columns) != 2 {
+	if total != 1 || len(rows) != 1 || len(columns) != 3 {
 		t.Fatalf("provider company listing total=%d rows=%+v columns=%+v", total, rows, columns)
 	}
 	row, _, err := database.GetTableRow(ctx, "provider_companies", map[string]string{

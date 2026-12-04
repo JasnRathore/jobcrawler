@@ -412,11 +412,9 @@ func dashboardRunCLIOptions(params dashboardRunParams, base *cliOptions) (*cliOp
 		cooldown:          params.cooldown,
 		proxiesPath:       params.proxiesPath,
 		proxyFailures:     base.proxyFailures,
-		proxyProbeTimeout: base.proxyProbeTimeout,
 		proxySavePath:     params.proxySave,
 		minSlugLength:     minLength,
 		maxSlugLength:     maxLength,
-		providerFlags:     make(map[string]*bool),
 	}
 	switch params.kind {
 	case dashboardRunDiscover, dashboardRunBenchmark:
@@ -430,10 +428,7 @@ func dashboardRunCLIOptions(params dashboardRunParams, base *cliOptions) (*cliOp
 		if !supportedProvider(selected) {
 			return nil, "", fmt.Errorf("unknown provider %q", selected)
 		}
-		for _, name := range registeredProviders() {
-			flag := name == selected
-			opts.providerFlags[name] = &flag
-		}
+		opts.provider = selected
 	case dashboardRunUpdateJobs:
 	default:
 		return nil, "", fmt.Errorf("unsupported task %q", params.kind)

@@ -18,7 +18,7 @@ import (
 func dashboardRunTestBase() *cliOptions {
 	return &cliOptions{
 		workers: 64, rps: 50, requestTimeout: 10 * time.Second, cooldown: 2 * time.Minute,
-		proxiesPath: "off", proxyFailures: 5, proxyProbeTimeout: 3 * time.Second,
+		proxiesPath: "off", proxyFailures: 5,
 		minSlugLength: 4, maxSlugLength: 5,
 	}
 }
@@ -62,7 +62,7 @@ func TestDashboardRunCLIOptionsReusesValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if provider != providerLever || !opts.brute || opts.words != "" || *opts.providerFlags[providerLever] != true {
+	if provider != providerLever || !opts.brute || opts.words != "" || opts.provider != providerLever {
 		t.Fatalf("opts = %+v provider = %q", opts, provider)
 	}
 

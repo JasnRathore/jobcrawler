@@ -17,7 +17,7 @@ The crawler has three main jobs:
    so you can search, filter, open original listings, and bookmark jobs.
 
 Supported discovery providers are Greenhouse, Lever, Lever EU, Workable, and
-Ashby. A provider selection applies to company discovery; `--update --jobs`
+Ashby. A provider selection applies to company discovery. The `update` command
 refreshes all companies already stored across all providers.
 
 ### How a run works
@@ -38,9 +38,8 @@ refreshes all companies already stored across all providers.
   indexed jobs. The local dashboard reads from the database and does not fetch
   jobs from providers while you use it.
 
-With no `--words`, `--brute`, `--update --jobs`, or `--dashboard` option, there is
-no candidate source or other work to perform. Pick a workflow below rather
-than expecting the default invocation to scan companies.
+A bare `crawler` prints help and does no work. Run one command per task:
+`discover`, `update`, `dashboard`, `bench`, or `proxy`.
 
 ### Project map
 
@@ -122,30 +121,30 @@ is loopback (`127.0.0.1:8080`).
 go run . -h
 
 # Discover Greenhouse companies from a word list
-go run . --greenhouse --words companies.txt
+go run . discover words companies.txt --provider greenhouse
 
 # Try a deliberately small slug range with a saved checkpoint
-go run . --lever --brute --min 1 --max 1 --resume
+go run . discover brute --provider lever --min 1 --max 1 --resume
 
 # Allow slower HTTP responses up to 45 seconds per request
-go run . --lever --words companies.txt --timeout 45s
+go run . discover words companies.txt --provider lever --timeout 45s
 
 # Keep request volume conservative
-go run . --workable --words companies.txt --workers 8 --rps 2
+go run . discover words companies.txt --provider workable --workers 8 --rps 2
 
 # Fetch jobs for every discovered company, across all providers
-go run . --update --jobs
+go run . update
 
 # Route a run through a rotating proxy pool from a list you collected
-go run . --greenhouse --words companies.txt --proxies proxies.json
+go run . discover words companies.txt --provider greenhouse --proxies proxies.json
 
 # Open the job dashboard
-go run . --dashboard
+go run . dashboard
 ```
 
-By default, discovery uses Greenhouse. The provider flags select exactly one
-provider: `--greenhouse`, `--lever`, `--levereu`, `--workable`, or
-`--ashbyhq`.
+Provider selection uses `--provider NAME` with `greenhouse`, `lever`,
+`levereu`, `workable`, or `ashbyhq`. The provider is required on `discover`
+and `bench`.
 
 ## Discover companies
 
@@ -155,11 +154,11 @@ Pass a text file with one company name or slug per line. Word-list discovery
 requires an explicit provider flag:
 
 ```powershell
-go run . --greenhouse --words companies.txt
-go run . --lever --words companies.txt
-go run . --levereu --words companies.txt
-go run . --workable --words companies.txt
-go run . --ashbyhq --words companies.txt
+go run . discover words companies.txt --provider greenhouse
+go run . discover words companies.txt --provider lever
+go run . discover words companies.txt --provider levereu
+go run . discover words companies.txt --provider workable
+go run . discover words companies.txt --provider ashbyhq
 ```
 
 For each non-empty name, the crawler lowercases it, removes common company
@@ -184,14 +183,14 @@ not a recommended setting. For example, the following deliberately checks
 only one-character candidates:
 
 ```powershell
-go run . --greenhouse --brute --min 1 --max 1
+go run . discover brute --provider greenhouse --min 1 --max 1
 ```
 
 The default range is 4–5 characters. The maximum length is 13 when brute
 force is enabled; the default range is already much larger than the example.
 Use `--resume` to save progress in provider-specific checkpoints in
 the configured database and continue that same provider and length range
-later. `--resume` requires `--brute`.
+later. `--resume` is available on `discover brute`.
 
 Failed slugs from both word-list and brute-force checks are appended to
 `failed.txt`, one per line, so they can be reviewed or retried. With `--resume`,
@@ -200,9 +199,9 @@ failures stop that checkpoint without advancing its saved position. Word-list
 mode generates variants from each line, so it may check additional variants
 when retrying failed slugs.
 
-You can combine `--words` and `--brute` in one run, but word-list mode requires
-an explicit provider. Candidates already submitted from the word list are
-skipped during brute force in that run.
+Run one discovery kind per invocation. The dashboard Run tasks page can check a
+word list and a brute-force range in the same run; from the CLI, run
+`discover words` and `discover brute` separately.
 
 ## Refresh jobs
 
@@ -210,18 +209,22 @@ After discovering companies, fetch and refresh jobs for all known companies
 across every provider:
 
 ```powershell
-go run . --update --jobs
+go run . update
 ```
 
-Both `--update` and `--jobs` are required together. The run snapshots the
+The `update` command snapshots the
 companies currently stored for all providers. Each company's refreshed jobs,
 bookmark snapshots, and completion marker are committed together.
 
 If ordinary provider errors occur, other queued companies continue; the
-command exits with an error and a later `--update --jobs` resumes only pending
+command exits with an error and a later `update` resumes only pending
 companies from the original snapshot. Companies discovered after that snapshot
 are picked up by the next fresh run. Once the full run succeeds, recovery state
 is retired and a later invocation refreshes every company again.
+
+A company whose job-board endpoint answers `404` is marked gone for that run
+and skipped by later update runs, so one dead slug cannot block the rest of the
+refresh. Discovery adds the company again if the board later returns.
 
 A rate limit cools the affected route and retries on another healthy
 route, pausing the provider briefly only when rate limits pile up across
@@ -229,7 +232,7 @@ routes. An access-control or recognized challenge response stops the
 whole update run and cancels queued work. The command reports completed
 and pending counts and any valid `Retry-After` deadline. It does not
 automatically wait, retry the blocked request, or switch providers/proxies; rerun
-`--update --jobs` after the reported deadline. If two update processes target
+`update` after the reported deadline. If two update processes target
 the same database, only one may own the active run. After an abrupt process
 exit, the lease can take up to 60 seconds to expire before another invocation
 can resume it.
@@ -239,7 +242,7 @@ can resume it.
 Start the local dashboard:
 
 ```powershell
-go run . --dashboard
+go run . dashboard
 ```
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080). The dashboard searches jobs
@@ -265,16 +268,15 @@ later job refresh.
 
 The **Run tasks** page starts the same work the CLI runs, in-process and against
 the dashboard's database: company discovery from a word list or brute force,
-`--update --jobs` refreshes, request benchmarks, and proxy gathering/filtering.
+`update` refreshes, request benchmarks, and proxy gathering/filtering.
 Each task shows a live log, runs one at a time, and can be cancelled. Like data
 management, Run tasks is enabled only on a loopback bind and writes require a
 loopback Host with a matching same-origin request.
 
-To listen on another address or port, use `--addr`. The previous `--browse`
-flag remains available as a deprecated alias for `--dashboard`:
+To listen on another address or port, use `--addr`:
 
 ```powershell
-go run . --dashboard --addr 127.0.0.1:9090
+go run . dashboard --addr 127.0.0.1:9090
 ```
 
 ## Benchmark requests
@@ -282,15 +284,15 @@ go run . --dashboard --addr 127.0.0.1:9090
 Measure discovery request performance without modifying `local.db`:
 
 ```powershell
-go run . --bench --greenhouse --brute --min 1 --max 1
-go run . --bench --lever --words companies.txt
-go run . --bench --levereu --words companies.txt
-go run . --bench --ashbyhq --words companies.txt
+go run . bench brute --provider greenhouse --min 1 --max 1
+go run . bench words companies.txt --provider lever
+go run . bench words companies.txt --provider levereu
+go run . bench words companies.txt --provider ashbyhq
 ```
 
 Benchmark mode uses a temporary database and prints request, retry, status,
-latency, and company-check statistics when the run finishes. It cannot be
-combined with `--update`/`--jobs`, `--dashboard`, or `--resume`.
+latency, and company-check statistics when the run finishes. It is its own
+command and cannot be combined with other work.
 
 ## Proxy lists and rotation
 
@@ -318,8 +320,8 @@ source claim, not a live health check or safety guarantee; the crawler
 never probes candidate proxies against job-board endpoints.
 
 ```powershell
-go run . --greenhouse --words companies.txt --proxies proxies.json
-go run . --greenhouse --words companies.txt --proxies https://example.net/list.json
+go run . discover words companies.txt --provider greenhouse --proxies proxies.json
+go run . discover words companies.txt --provider greenhouse --proxies https://example.net/list.json
 ```
 
 ### How the pool rotates and evicts
@@ -355,16 +357,15 @@ Every eligible entry becomes a route in the run's proxy pool:
   survivors.
 - If every route is evicted, the run stops for that provider (fail
   closed) instead of silently falling back to your direct connection.
-  `--proxies off` selects direct egress before the run starts, and
-  `--dashboard` only reads database content and never uses a proxy.
+  Omit `--proxies` for direct egress. `dashboard` only reads database
+  content and never uses a proxy.
 
 `proxy refresh` gathers lists from the four built-in public sources in
 parallel and normalizes them for review; `proxy filter` live-checks a
-list and keeps only routes that tunnel (see the next section). The legacy
-`--collect-proxies` mode remains
-disabled because it probed candidates against job-board endpoints, and
-`--allow-direct-fallback` is rejected; choose direct mode before starting
-with `--proxies off`. See `DESIGN.md` for routing behavior.
+list and keeps only routes that tunnel (see the next section). Proxy
+collection no longer probes job-board endpoints, and there is no
+direct-fallback flag. Omit `--proxies` for direct egress. See `DESIGN.md`
+for routing behavior.
 
 ## How gathered proxies are stored and reused
 
@@ -410,9 +411,9 @@ no cache — is stored:
    cleanly if all routes die:
 
    ```powershell
-   go run . --greenhouse --words companies.txt --proxies proxies.json
-   go run . --lever --brute --min 1 --max 1 --proxies proxies.json --resume
-   go run . --update --jobs --proxies proxies.json
+   go run . discover words companies.txt --provider greenhouse --proxies proxies.json
+   go run . discover brute --provider lever --min 1 --max 1 --proxies proxies.json --resume
+   go run . update --proxies proxies.json
    ```
 
 4. **Keep only proven routes.** Add `--proxy-save` to any proxied run;
@@ -422,8 +423,8 @@ no cache — is stored:
    can use it directly:
 
    ```powershell
-   go run . --greenhouse --words companies.txt --proxies proxies.json --proxy-save proven.json
-   go run . --workable --words companies.txt --proxies proven.json
+   go run . discover words companies.txt --provider greenhouse --proxies proxies.json --proxy-save proven.json
+   go run . discover words companies.txt --provider workable --proxies proven.json
    ```
 
 The refresh command has no scheduler and no automatic crawler integration,
@@ -460,49 +461,48 @@ review file whose entries are marked `alive: false` and can therefore
 never be loaded as a run list. Only keep and use proxies you are
 authorized to use.
 
-## Flags
+## Commands and flags
 
-The command is a single Cobra root command. `go run . --help` groups these
-options by workflow and includes runnable examples; this table is the longer
-reference.
+`go run . --help` lists the commands, and `go run . <command> --help` lists
+that command's flags. Help headings, command names, and flags are colored on a
+terminal; set `NO_COLOR` to disable color.
+
+```text
+crawler discover words FILE --provider NAME [request] [proxy]
+crawler discover brute --provider NAME [--min N] [--max N] [--resume] [request] [proxy]
+crawler update [request] [proxy]
+crawler dashboard [--addr ADDRESS]
+crawler bench words FILE --provider NAME [request] [proxy]
+crawler bench brute --provider NAME [--min N] [--max N] [request] [proxy]
+crawler proxy refresh [-o FILE] [--source URL] [--limit N] [--timeout DURATION]
+crawler proxy filter LIST [-o FILE] [--failures FILE] [--rounds N] [--all-rounds] [--concurrency N] [--timeout DURATION] [--unique-hosts]
+```
+
+Shared flags:
 
 | Flag | Default | Description |
 |---|---:|---|
-| `--greenhouse` | Selected if no provider flag is given | Discover companies on Greenhouse |
-| `--lever` | Off | Discover companies on Lever |
-| `--levereu` | Off | Discover companies on Lever's EU API |
-| `--workable` | Off | Discover companies on Workable |
-| `--ashbyhq` | Off | Discover companies on Ashby |
-| `--words FILE` | None | Read company names or slugs from a file, one per line; requires an explicit provider |
-| `--brute` | Off | Brute-force slugs in the selected length range |
-| `--resume` | Off | Save/resume brute-force checkpoints; requires `--brute` |
-| `--min N` | `4` | Minimum candidate slug length |
-| `--max N` | `5` | Maximum candidate slug length; brute force allows at most `13` |
+| `--provider NAME` | None | Required for `discover` and `bench`: `greenhouse`, `lever`, `levereu`, `workable`, or `ashbyhq` |
 | `--workers N` | `64` | Number of concurrent workers; must be at least `1` |
-| `--rps N` | `50` | Maximum request rate; must be greater than `0` |
-| `--timeout DURATION` | `10s` | Maximum duration of an individual HTTP request, including reading its response body; e.g. `30s` or `2m`; must be greater than `0` |
-| `--cooldown DURATION` | `2m` | Caps per-route `Retry-After` cooling and the provider pause after repeated rate limits; `401`/`407`/`451` and challenge responses still stop the provider |
-| `--proxies FILE\|URL` | `off` | Load every eligible entry as a route and rotate requests across them; `off` selects direct egress |
-| `--proxy-reuse-min DURATION` | `0s` | Minimum gap before one proxy may handle another request (applies per route) |
-| `--proxy-failures N` | `5` | Evict a proxy from the rotation after this many consecutive failed requests |
-| `--proxy-probe-timeout DURATION` | `3s` | Deprecated; proxy health probes are disabled |
-| `--proxy-save FILE` | Off | Save the proxies that survived the run, with observed stats, for reuse with `--proxies` |
-| `--collect-proxies FILE` | Off | Disabled legacy option; returns an error and does not probe job-board endpoints |
-| `--proxy-sources LIST` | Off | Deprecated legacy collection input; collection mode is disabled |
-| `--collect-iterations N` | `2` | Deprecated legacy collection option |
-| `--collect-unique-hosts` | Off | Deprecated legacy collection option |
-| `--allow-direct-fallback` | Off | Disabled; select direct mode before the run with `--proxies off` |
-| `--bench` | Off | Benchmark discovery without changing `local.db` |
-| `--update --jobs` | Off | Refresh indexed jobs for every discovered company |
-| `--dashboard` | Off | Start the local job dashboard |
-| `--browse` | Off | Deprecated alias for `--dashboard` |
-| `--addr ADDRESS` | `127.0.0.1:8080` | Dashboard listen address |
+| `--rps N` | `50` | Maximum aggregate request rate; must be greater than `0` |
+| `--timeout DURATION` | `10s` | Per-request HTTP timeout, for example `30s` or `2m` |
+| `--cooldown DURATION` | `2m` | Caps per-route `Retry-After` cooling and the provider pause; `401`/`407`/`451` and challenge responses still stop the provider |
+| `--proxies FILE\|URL` | direct | Load every eligible entry as a route and rotate requests across them; omit for direct egress |
+| `--proxy-reuse-min DURATION` | `0s` | Minimum gap before one proxy may handle another request, per route |
+| `--proxy-failures N` | `5` | Evict a proxy after this many consecutive failed requests |
+| `--proxy-save FILE` | Off | Save the proxies that survived the run, with observed stats |
 
-Only one provider flag may be selected. If none is provided, Greenhouse is
-used for brute-force discovery. `--words` requires an explicit provider even
-though Greenhouse is the default for other discovery modes. `--update` and
-`--jobs` must be used together. Benchmark mode writes to a temporary database
-and cannot be combined with update, the dashboard, or resume.
+`discover brute` and `bench brute` add `--min`, `--max`, and `--resume`.
+`dashboard` adds `--addr`. `bench` writes to a temporary database.
+
+Common shorthands: `-p` provider, `-w` workers, `-r` rps, `-t` timeout,
+`-d` cooldown, `-x` proxies, `-g` proxy-reuse-min, `-f` proxy-failures,
+`-s` proxy-save, `-m` min, `-M` max, `-R` resume, `-a` addr, and `-o` output.
+
+The old mode flags are gone. `--words`, `--brute`, `--update`, `--jobs`,
+`--dashboard`, `--bench`, `--browse`, `--collect-proxies`, `--proxy-sources`,
+`--collect-iterations`, `--collect-unique-hosts`, `--allow-direct-fallback`,
+and `--proxy-probe-timeout` no longer exist. Use the commands above.
 
 ## Data and recovery
 
@@ -519,16 +519,16 @@ described above.
 
 | Symptom | What to check |
 |---|---|
-| `--words requires an explicit provider flag` | Add one provider flag, such as `--greenhouse` or `--lever`. |
-| `choose only one provider flag` | Select exactly one of the five provider flags. |
+| `required flag(s) "provider" not set` | Add `--provider NAME` to the `discover` or `bench` command. |
+| `unknown provider` | Use `greenhouse`, `lever`, `levereu`, `workable`, or `ashbyhq`. |
 | No companies are found from a word list | Confirm the provider, spellings, generated slug variants, and `--min`/`--max` range. |
 | Brute force runs much longer than expected | Reduce the length range. Candidate count grows exponentially with each extra character. |
-| A job update stops after a destination response | The run is resumable and completed work is retained. Rate limits rotate and pause briefly instead of stopping; `401`/`407`/`451`/challenge responses stop. Follow the destination's published access policy; if a `Retry-After` time is printed, wait until then before rerunning `--update --jobs`. |
+| A job update stops after a destination response | The run is resumable and completed work is retained. Rate limits rotate and pause briefly instead of stopping; `401`/`407`/`451`/challenge responses stop. Follow the destination's published access policy; if a `Retry-After` time is printed, wait until then before rerunning `update`. |
 | `no eligible proxy entries` | Check the JSON structure, `alive`, `protocol`, and `anonymity` values. Proxy source metadata is not verified by probing targets. |
 | `no eligible proxy entries in FILE` | The list had entries, but none passed the eligibility filter; keep entries `alive`, `http`/`socks5`, and `elite` (or no anonymity value). |
 | `greenhouse stopped: no healthy proxy route remains` | All `--proxies` routes failed repeatedly and the run stopped instead of going direct; collect fresh lists with `crawler proxy refresh`, review the file, and rerun (add `--resume` to continue brute-force checkpoints). |
 | Remote database configuration fails | Set `DB_MODE=remote`, `TURSO_DATABASE_URL`, and `TURSO_AUTH_TOKEN`; environment values override `.env`. |
-| Dashboard address is already in use | Choose another local port, for example `--dashboard --addr 127.0.0.1:9090`. |
+| Dashboard address is already in use | Choose another local port, for example `dashboard --addr 127.0.0.1:9090`. |
 
 ## Development
 

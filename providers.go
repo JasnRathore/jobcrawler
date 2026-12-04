@@ -210,6 +210,11 @@ func (l *requestLimiter) recordRateLimit(provider string, retryAfter time.Durati
 
 var errProviderStopped = errors.New("provider stopped after a destination restriction signal")
 
+// errCompanyNotFound reports that a provider's job-list endpoint answered 404
+// for the company slug. The board no longer exists, so retrying the slug will
+// not help until discovery adds the company again.
+var errCompanyNotFound = errors.New("company not found")
+
 type providerStopError struct {
 	provider   string
 	status     int

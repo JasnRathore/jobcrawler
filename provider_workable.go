@@ -51,7 +51,7 @@ func (p workableProvider) FetchJobs(
 		return nil, err
 	}
 	if !response.ok {
-		return nil, fmt.Errorf("Workable company %q was not found", slug)
+		return nil, fmt.Errorf("Workable company %q was not found: %w", slug, errCompanyNotFound)
 	}
 	return parseWorkableJobs(response.body)
 }

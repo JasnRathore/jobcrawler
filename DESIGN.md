@@ -8,12 +8,12 @@ The as-is baseline at the original commit is recorded in
 
 ## CLI and discovery
 
-The Cobra root remains the discovery command, so existing root-level flags
-continue to work without a `discover` subcommand. Greenhouse remains the
-default provider except that `--words` requires an explicitly selected
-provider. Word-list candidates are drained before brute-force candidates, and
-the same in-run set suppresses duplicates. Only brute-only runs using
-`--resume` have a persistent brute-force checkpoint.
+The CLI is a Cobra root with one command per task: `discover words`,
+`discover brute`, `update`, `dashboard`, `bench`, and `proxy refresh` or
+`proxy filter`. `--provider NAME` is required on `discover` and `bench`.
+Word-list candidates are drained before brute-force candidates when both run
+from the dashboard, and the same in-run set suppresses duplicates. Only
+brute-only runs using `--resume` have a persistent brute-force checkpoint.
 
 The process-wide `--rps` limiter still applies to every target request and
 retry. A retry of a transient transport or server error consumes another
@@ -131,5 +131,5 @@ tests cover filtering, HTTPS fetching, redirect rejection, and the absence
 of candidate probes. Provider and job-update tests cover shared stop
 signals and `Retry-After`; brute-force tests verify that a destination stop
 is not retried or checkpointed past unfinished candidates. CLI tests cover
-Cobra root compatibility, fresh options per invocation, and the disabled
-legacy collection option.
+command parsing, fresh options per invocation, and rejection of the removed
+mode flags.

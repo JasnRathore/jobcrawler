@@ -149,11 +149,12 @@ stop crawler work during runs.`,
 			return executeProxyRefresh(cmd.Context(), cmd.OutOrStdout(), source, sources, limit, timeout, outputPath, transport)
 		},
 	}
-	command.Flags().StringVar(&source, "source", "", "fetch one HTTPS JSON source, not the built-in four")
-	command.Flags().StringVarP(&outputPath, "output", "o", "", "write report to this .json file instead of stdout")
-	command.Flags().IntVar(&limit, "limit", 500, "max eligible entries to emit (1-2000)")
-	command.Flags().DurationVar(&timeout, "timeout", proxyRefreshDefaultTimeout, "per-source HTTP timeout")
-	command.SetHelpFunc(writeProxyRefreshHelp)
+	flags := command.Flags()
+	flags.StringVarP(&outputPath, "output", "o", "", "write report to this .json file instead of stdout")
+	flags.StringVarP(&source, "source", "s", "", "fetch one HTTPS JSON source, not the built-in four")
+	flags.IntVarP(&limit, "limit", "l", 500, "max eligible entries to emit (1-2000)")
+	flags.DurationVarP(&timeout, "timeout", "t", proxyRefreshDefaultTimeout, "per-source HTTP timeout")
+	command.SetHelpFunc(coloredHelp)
 	return command
 }
 
@@ -220,16 +221,6 @@ func executeProxyRefresh(
 		return errors.New("no eligible credential-free proxies were returned; inspect the source report for errors or retry later")
 	}
 	return nil
-}
-
-func writeProxyRefreshHelp(command *cobra.Command, _ []string) {
-	out := command.OutOrStdout()
-	fmt.Fprintf(out, "%s\n\n%s\n\nUsage:\n  %s [flags]\n\nFlags:\n%s",
-		command.Short, strings.TrimSpace(command.Long), command.CommandPath(), command.Flags().FlagUsages())
-	// Trim only newlines so the example's leading indentation survives.
-	if example := strings.Trim(command.Example, "\n"); example != "" {
-		fmt.Fprintf(out, "\nExamples:\n%s\n", example)
-	}
 }
 
 func defaultProxyRefreshSources(limit int) []proxyRefreshSource {

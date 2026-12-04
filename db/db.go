@@ -81,6 +81,7 @@ func newWithConnection(ctx context.Context, conn *sql.DB) (database *DB, err err
 		CREATE TABLE IF NOT EXISTS provider_companies (
 			provider TEXT NOT NULL,
 			name TEXT NOT NULL,
+			gone_at TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (provider, name)
 		);
 		CREATE TABLE IF NOT EXISTS indexed_jobs (
@@ -162,6 +163,9 @@ func (d *DB) migrateLegacySchema(ctx context.Context) error {
 		return err
 	}
 	if err := migrateJobUpdateRuns(ctx, tx); err != nil {
+		return err
+	}
+	if err := migrateProviderCompanies(ctx, tx); err != nil {
 		return err
 	}
 	if err := migrateIndexedTable(ctx, tx, "indexed_jobs", false); err != nil {
@@ -286,6 +290,22 @@ func migrateJobUpdateRuns(ctx context.Context, tx *sql.Tx) error {
 		INSERT INTO schema_migrations(version) VALUES (1);
 	`); err != nil {
 		return fmt.Errorf("create job update run schema: %w", err)
+	}
+	return nil
+}
+
+// migrateProviderCompanies adds the gone_at marker to databases created
+// before it existed. Discovery clears the marker when it re-adds a company.
+func migrateProviderCompanies(ctx context.Context, tx *sql.Tx) error {
+	columns, err := tableColumns(ctx, tx, "provider_companies")
+	if err != nil {
+		return err
+	}
+	if _, ok := columns["gone_at"]; ok {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, "ALTER TABLE provider_companies ADD COLUMN gone_at TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("add provider_companies.gone_at: %w", err)
 	}
 	return nil
 }
@@ -424,7 +444,7 @@ func (d *DB) AddCompanyForProvider(ctx context.Context, provider, name string) e
 	}
 	defer d.writeMu.Unlock()
 	if _, err := d.conn.ExecContext(ctx,
-		"INSERT INTO provider_companies (provider, name) VALUES (?, ?) ON CONFLICT(provider, name) DO NOTHING",
+		"INSERT INTO provider_companies (provider, name) VALUES (?, ?) ON CONFLICT(provider, name) DO UPDATE SET gone_at = ''",
 		provider, name,
 	); err != nil {
 		return fmt.Errorf("add %s company %q: %w", provider, name, err)
@@ -585,6 +605,7 @@ type JobUpdateRun struct {
 	CompletedCount int
 	PendingCount   int
 	FailedCount    int
+	GoneCount      int
 	StopProvider   string
 	StopStatus     int
 	StopReason     string
@@ -805,9 +826,10 @@ func readJobUpdateRun(ctx context.Context, tx *sql.Tx, runID string) (*JobUpdate
 		SELECT
 			COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN status = 'pending' AND last_error <> '' THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN status = 'pending' AND last_error <> '' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'gone' THEN 1 ELSE 0 END), 0)
 		FROM job_update_targets WHERE run_id = ?
-	`, runID).Scan(&run.CompletedCount, &run.PendingCount, &run.FailedCount); err != nil {
+	`, runID).Scan(&run.CompletedCount, &run.PendingCount, &run.FailedCount, &run.GoneCount); err != nil {
 		return nil, fmt.Errorf("read job update run progress: %w", err)
 	}
 	return run, nil
@@ -950,6 +972,66 @@ func (d *DB) RecordJobUpdateTargetFailure(ctx context.Context, run *JobUpdateRun
 	return nil
 }
 
+// MarkJobUpdateTargetGone retires a target whose provider board answered 404
+// and records the company so later update runs skip it. Discovery revives the
+// company when it adds the slug again.
+func (d *DB) MarkJobUpdateTargetGone(ctx context.Context, run *JobUpdateRun, target JobUpdateTarget, reason string) error {
+	if err := d.lockPriorityWrite(ctx); err != nil {
+		return fmt.Errorf("wait to mark gone job update target: %w", err)
+	}
+	defer d.writeMu.Unlock()
+
+	tx, err := d.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin gone %s/%s job update: %w", target.Provider, target.CompanySlug, err)
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, `
+		UPDATE job_update_runs
+		SET lease_expires_at = CAST(strftime('%s', 'now') AS INTEGER) + 60,
+			updated_at = CURRENT_TIMESTAMP
+		WHERE run_id = ? AND status = 'running' AND owner_token = ? AND fencing_token = ?
+			AND lease_expires_at > CAST(strftime('%s', 'now') AS INTEGER)
+	`, run.ID, run.OwnerToken, run.FencingToken)
+	if err != nil {
+		return fmt.Errorf("verify job update run ownership: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("confirm job update run ownership: %w", err)
+	}
+	if changed != 1 {
+		return ErrJobUpdateRunOwnershipLost
+	}
+
+	result, err = tx.ExecContext(ctx, `
+		UPDATE job_update_targets
+		SET status = 'gone', last_error = ?, completed_at = CURRENT_TIMESTAMP
+		WHERE run_id = ? AND provider = ? AND company_slug = ? AND status = 'pending'
+	`, reason, run.ID, target.Provider, target.CompanySlug)
+	if err != nil {
+		return fmt.Errorf("mark gone job update target %s/%s: %w", target.Provider, target.CompanySlug, err)
+	}
+	changed, err = result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("confirm gone job update target: %w", err)
+	}
+	if changed != 1 {
+		return fmt.Errorf("job update target %s/%s is not pending", target.Provider, target.CompanySlug)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE provider_companies SET gone_at = CURRENT_TIMESTAMP WHERE provider = ? AND name = ?
+	`, target.Provider, target.CompanySlug); err != nil {
+		return fmt.Errorf("mark %s/%s company gone: %w", target.Provider, target.CompanySlug, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit gone %s job update for %q: %w", target.Provider, target.CompanySlug, err)
+	}
+	return nil
+}
+
 // ReplaceProviderJobsAndCompleteTarget commits refreshed jobs and target state atomically.
 func (d *DB) ReplaceProviderJobsAndCompleteTarget(ctx context.Context, run *JobUpdateRun, target JobUpdateTarget, jobs []Job) error {
 	if err := d.lockWrite(ctx); err != nil {
@@ -1051,12 +1133,12 @@ func (d *DB) CompleteJobUpdateRun(ctx context.Context, run *JobUpdateRun) error 
 	var pending int
 	if err := tx.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM job_update_targets
-		WHERE run_id = ? AND status <> 'completed'
+		WHERE run_id = ? AND status NOT IN ('completed', 'gone')
 	`, run.ID).Scan(&pending); err != nil {
 		return fmt.Errorf("check pending job update targets: %w", err)
 	}
 	if pending != 0 {
-		return fmt.Errorf("cannot complete job update run with %d pending targets", pending)
+		return fmt.Errorf("cannot complete job update run with %d non-terminal targets", pending)
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE job_update_runs
@@ -1092,7 +1174,7 @@ func (d *DB) Companies(ctx context.Context) ([]string, error) {
 // CompaniesForProvider returns the stored slugs for a provider.
 func (d *DB) CompaniesForProvider(ctx context.Context, provider string) ([]string, error) {
 	rows, err := d.conn.QueryContext(ctx,
-		"SELECT name FROM provider_companies WHERE provider = ? ORDER BY name", provider)
+		"SELECT name FROM provider_companies WHERE provider = ? AND gone_at = '' ORDER BY name", provider)
 	if err != nil {
 		return nil, fmt.Errorf("list %s companies: %w", provider, err)
 	}

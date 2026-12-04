@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -33,31 +32,25 @@ var (
 )
 
 type cliOptions struct {
-	words               string
-	brute               bool
-	bench               bool
-	providerFlags       map[string]*bool
-	resume              bool
-	update              bool
-	updateJobs          bool
-	dashboard           bool
-	dashboardAddress    string
-	workers             int
-	rps                 float64
-	requestTimeout      time.Duration
-	cooldown            time.Duration
-	proxiesPath         string
-	proxyReuseGap       time.Duration
-	proxyFailures       int
-	proxyProbeTimeout   time.Duration
-	proxySavePath       string
-	allowDirectFallback bool
-	collectPath         string
-	proxySources        string
-	collectIterations   int
-	collectUniqueHosts  bool
-	minSlugLength       int
-	maxSlugLength       int
+	words            string
+	brute            bool
+	bench            bool
+	update           bool
+	updateJobs       bool
+	dashboard        bool
+	resume           bool
+	provider         string
+	dashboardAddress string
+	workers          int
+	rps              float64
+	requestTimeout   time.Duration
+	cooldown         time.Duration
+	proxiesPath      string
+	proxyReuseGap    time.Duration
+	proxyFailures    int
+	proxySavePath    string
+	minSlugLength    int
+	maxSlugLength    int
 }
 
 func main() {
@@ -67,260 +60,247 @@ func main() {
 }
 
 func run() error {
+	log.SetOutput(colorLogWriter{out: os.Stderr, enabled: colorsEnabled(os.Stderr)})
 	return newRootCommand().Execute()
 }
+
+const rootLong = `Crawler checks company slugs against applicant-tracking (ATS) providers,
+saves discovered boards to the local database, refreshes their job
+listings, and serves a dashboard for searching and bookmarking those jobs.
+
+Run one command per task:
+
+  discover words FILE  check a company-name list
+  discover brute       check a brute-force slug range
+  update               refresh stored listings for every known company
+  dashboard            serve the local job dashboard
+  bench                benchmark without writing to the database
+  proxy refresh        gather public proxy lists for review
+  proxy filter         live-check a proxy list
+
+Word-list candidates are checked before brute-force candidates. Every
+target request shares one --rps limiter. A rate limit cools its route and
+rotates; an access-control or challenge response stops the provider for
+the run. Brute-force progress resumes with --resume.
+
+Proxy routing is opt-in with --proxies. Only send traffic you are
+authorized to send. See README.md for workflows and safety notes.`
 
 func newRootCommand() *cobra.Command {
 	return newRootCommandWithRunner(executeCLI)
 }
 
-func newRootCommandWithRunner(runner func(*cliOptions, string) error) *cobra.Command {
-	opts := &cliOptions{
-		dashboardAddress:  "127.0.0.1:8080",
-		workers:           64,
-		rps:               50,
-		requestTimeout:    10 * time.Second,
-		cooldown:          2 * time.Minute,
-		proxiesPath:       "off",
-		proxyFailures:     5,
-		proxyProbeTimeout: 3 * time.Second,
-		collectIterations: 2,
-		minSlugLength:     4,
-		maxSlugLength:     5,
-		providerFlags:     make(map[string]*bool),
+type cliRunner func(*cliOptions, string) error
+
+// newCLIOptions returns the shared defaults for one command invocation.
+func newCLIOptions() *cliOptions {
+	return &cliOptions{
+		dashboardAddress: "127.0.0.1:8080",
+		workers:          64,
+		rps:              50,
+		requestTimeout:   10 * time.Second,
+		cooldown:         2 * time.Minute,
+		proxiesPath:      "",
+		proxyFailures:    5,
+		minSlugLength:    4,
+		maxSlugLength:    5,
 	}
+}
 
+func newRootCommandWithRunner(runner cliRunner) *cobra.Command {
 	root := &cobra.Command{
-		Use:   "crawler",
-		Short: "Discover and update job-board data",
-		Long: `Crawler checks company slugs against applicant-tracking (ATS) providers,
-saves discovered boards to the local database, refreshes their job
-listings, and serves a dashboard for searching and bookmarking those jobs.
-
-Pick exactly one provider with --greenhouse (default), --lever,
---levereu, --workable, or --ashbyhq, and run one work mode at a time:
-
-  --words FILE     check slugs generated from a company-name list
-  --brute          check every lowercase slug in a length range
-  --update --jobs  refresh stored listings for every known company
-  --dashboard      serve the local dashboard for indexed jobs
-
-Word-list candidates are checked before brute-force candidates, and both
-honor --workers, --rps, and --timeout. A rate limit (429, or Greenhouse
-403/406) cools the route that received it — retrying on another healthy
-route — and, once many routes hit it, pauses the provider briefly; an
-access-control or recognized challenge response still stops the provider
-for the run. Brute-force checkpoints stay resumable with --resume.
-
-Proxy routing is opt-in: pass --proxies FILE (or an HTTPS list URL) with
-a list you collected, and every healthy entry becomes a route. Workers
-rotate across the following routes (least-recently-used first), routes
-that keep failing are evicted after --proxy-failures consecutive
-failures, and the run stops when no route remains instead of falling
-back to your direct connection. Use "crawler proxy refresh" to gather
-the four built-in public lists into one reviewable file for --proxies,
-or supply your own list. Use "crawler proxy filter" to live-check a
-list against a neutral endpoint and keep only routes that tunnel.
-Only send traffic you are authorized to send,
-and keep brute-force ranges small. See README.md for workflows, the
-proxy-list format, and safety notes.`,
-		Example: `  # Discover company boards from a word list
-  crawler --greenhouse --words companies.txt
-
-  # Route the run through a rotating proxy pool from a list you collected
-  crawler --greenhouse --words companies.txt --proxies proxies.json
-
-  # Keep the routes that proved healthy, then reuse them later
-  crawler --brute --max 1 --proxies proxies.json --proxy-save proven.json
-
-  # Gather the four built-in public proxy lists into one file
-  crawler proxy refresh > proxies.json
-
-  # Live-check a gathered list; survivors are in the same JSON shape
-  crawler proxy filter -o proven.json proxies.json
-
-  # Try a deliberately small slug range and checkpoint progress for later
-  crawler --lever --brute --min 1 --max 1 --resume
-
-  # Refresh jobs for every discovered company across all providers
-  crawler --update --jobs
-
-  # Open the dashboard and bookmark indexed jobs
-  crawler --dashboard`,
+		Use:           "crawler",
+		Short:         "Discover and update job-board data",
+		Long:          rootLong,
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			provider, err := validateCLIOptions(opts)
-			if err != nil {
-				return err
-			}
-			return runner(opts, provider)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
 		},
 	}
-	flags := root.Flags()
-	flags.StringVar(&opts.words, "words", "", "file with company names or slugs, one per line (generates variants)")
-	flags.BoolVar(&opts.brute, "brute", false, "also brute-force slugs in the --min/--max length range (low priority)")
-	flags.BoolVar(&opts.bench, "bench", false, "benchmark requests without modifying local.db")
-	for _, name := range registeredProviders() {
-		help := "select " + providerDisplayName(name) + " for company discovery"
-		if name == providerGreenhouse {
-			help += " (default)"
-		}
-		selected := false
-		opts.providerFlags[name] = &selected
-		flags.BoolVar(opts.providerFlags[name], name, false, help)
-	}
-	flags.BoolVar(&opts.resume, "resume", false, "resume or checkpoint brute-force progress (requires --brute)")
-	flags.BoolVar(&opts.update, "update", false, "update indexed data (always pair with --jobs)")
-	flags.BoolVar(&opts.updateJobs, "jobs", false, "fetch and refresh jobs for all known companies (requires --update)")
-	flags.BoolVar(&opts.dashboard, "dashboard", false, "launch the local job dashboard")
-	flags.BoolVar(&opts.dashboard, "browse", false, "deprecated alias for --dashboard")
-	flags.Lookup("browse").Deprecated = "use --dashboard"
-	flags.StringVar(&opts.dashboardAddress, "addr", opts.dashboardAddress, "dashboard listen address, for example 127.0.0.1:9090")
-	flags.IntVar(&opts.workers, "workers", opts.workers, "concurrent workers shared by all request modes")
-	flags.Float64Var(&opts.rps, "rps", opts.rps, "maximum aggregate requests per second across all workers")
-	flags.DurationVar(&opts.requestTimeout, "timeout", opts.requestTimeout, "per-request HTTP timeout (for example 10s or 1m)")
-	flags.DurationVar(&opts.cooldown, "cooldown", opts.cooldown, "caps cooling and the provider pause after repeated rate limits; 401 stops")
-	flags.StringVar(&opts.proxiesPath, "proxies", opts.proxiesPath, "JSON proxy list file or HTTPS URL whose healthy entries rotate; \"off\" uses direct egress")
-	flags.DurationVar(&opts.proxyReuseGap, "proxy-reuse-min", 0, "minimum gap before one proxy may handle another request (applies per route)")
-	flags.IntVar(&opts.proxyFailures, "proxy-failures", opts.proxyFailures, "evict a proxy from the rotation after this many consecutive failed requests")
-	flags.DurationVar(&opts.proxyProbeTimeout, "proxy-probe-timeout", opts.proxyProbeTimeout, "deprecated; proxy health probes are disabled")
-	flags.StringVar(&opts.proxySavePath, "proxy-save", "", "write surviving proxies and their run stats to this JSON file for reuse with --proxies")
-	flags.BoolVar(&opts.allowDirectFallback, "allow-direct-fallback", false, "deprecated; direct egress is selected with --proxies off")
-	flags.StringVar(&opts.collectPath, "collect-proxies", "", "disabled legacy option; proxy collection no longer probes job-board endpoints")
-	flags.StringVar(&opts.proxySources, "proxy-sources", "", "deprecated legacy collection input; collection mode is disabled")
-	flags.IntVar(&opts.collectIterations, "collect-iterations", opts.collectIterations, "deprecated legacy collection option")
-	flags.BoolVar(&opts.collectUniqueHosts, "collect-unique-hosts", false, "deprecated legacy collection option")
-	flags.IntVar(&opts.minSlugLength, "min", opts.minSlugLength, "minimum brute-force slug length")
-	flags.IntVar(&opts.maxSlugLength, "max", opts.maxSlugLength, "maximum brute-force slug length (13 technical maximum)")
-
-	for name, message := range map[string]string{
-		"cooldown":              "caps rate-limit cooling and pause; 401 still stops",
-		"proxy-probe-timeout":   "proxy health probes have been removed",
-		"allow-direct-fallback": "direct egress is chosen with --proxies off; rotation stays inside the supplied list",
-		"proxy-sources":         "legacy collection mode is disabled",
-		"collect-iterations":    "legacy collection mode is disabled",
-		"collect-unique-hosts":  "legacy collection mode is disabled",
-	} {
-		flags.Lookup(name).Deprecated = message
-	}
-
-	root.SetHelpFunc(writeRootHelp)
-	root.AddCommand(newProxyCommand())
-
+	root.SetHelpFunc(coloredHelp)
+	root.AddCommand(
+		newDiscoverCommand(runner),
+		newUpdateCommand(runner),
+		newDashboardCommand(runner),
+		newBenchCommand(runner),
+		newProxyCommand(),
+	)
 	return root
 }
 
-type cliHelpFlagGroup struct {
-	title string
-	names []string
+func runCLICommand(opts *cliOptions, runner cliRunner) error {
+	provider, err := validateCLIOptions(opts)
+	if err != nil {
+		return err
+	}
+	return runner(opts, provider)
 }
 
-var cliHelpFlagGroups = []cliHelpFlagGroup{
-	{title: "Provider selection", names: []string{"greenhouse", "lever", "levereu", "workable", "ashbyhq"}},
-	{title: "Company discovery", names: []string{"words", "brute", "min", "max", "resume"}},
-	{title: "Request controls", names: []string{"workers", "rps", "timeout"}},
-	{title: "Manual proxy routing", names: []string{"proxies", "proxy-reuse-min", "proxy-failures", "proxy-save"}},
-	{title: "Other modes and dashboard", names: []string{"bench", "update", "jobs", "dashboard", "addr"}},
-	{title: "Legacy and disabled options", names: []string{
-		"cooldown", "proxy-probe-timeout", "allow-direct-fallback", "collect-proxies",
-		"proxy-sources", "collect-iterations", "collect-unique-hosts",
-	}},
-	{title: "Help", names: []string{"help"}},
+func addProviderFlag(cmd *cobra.Command, opts *cliOptions) {
+	cmd.Flags().StringVarP(&opts.provider, "provider", "p", "", "job-board provider: "+strings.Join(registeredProviders(), ", "))
+	_ = cmd.MarkFlagRequired("provider")
 }
 
-func writeRootHelp(cmd *cobra.Command, _ []string) {
-	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "%s\n\n%s\n\nUsage:\n  %s [flags]\n", cmd.Short, strings.TrimSpace(cmd.Long), cmd.CommandPath())
-	for _, group := range cliHelpFlagGroups {
-		writeCLIHelpFlagGroup(out, cmd, group)
-	}
-	var commands []*cobra.Command
-	for _, subcommand := range cmd.Commands() {
-		if !subcommand.Hidden && subcommand.Name() != "help" && subcommand.Name() != "completion" {
-			commands = append(commands, subcommand)
-		}
-	}
-	if len(commands) > 0 {
-		fmt.Fprintln(out, "\nCommands:")
-		for _, subcommand := range commands {
-			fmt.Fprintf(out, "  %-12s %s\n", subcommand.Name(), subcommand.Short)
-		}
-	}
-	if example := strings.TrimSpace(cmd.Example); example != "" {
-		fmt.Fprintf(out, "\nExamples:\n%s\n", strings.TrimRight(cmd.Example, "\n"))
-	}
+func addRequestFlags(cmd *cobra.Command, opts *cliOptions) {
+	flags := cmd.Flags()
+	flags.IntVarP(&opts.workers, "workers", "w", opts.workers, "concurrent workers shared by all request modes")
+	flags.Float64VarP(&opts.rps, "rps", "r", opts.rps, "maximum aggregate requests per second across all workers")
+	flags.DurationVarP(&opts.requestTimeout, "timeout", "t", opts.requestTimeout, "per-request HTTP timeout, for example 10s or 1m")
+	flags.DurationVarP(&opts.cooldown, "cooldown", "d", opts.cooldown, "cap rate-limit cooling and the provider pause; access controls still stop")
 }
 
-func writeCLIHelpFlagGroup(out io.Writer, cmd *cobra.Command, group cliHelpFlagGroup) {
-	type helpEntry struct {
-		label       string
-		description string
-	}
-	entries := make([]helpEntry, 0, len(group.names))
-	labelWidth := 0
-	for _, name := range group.names {
-		flag := cmd.Flags().Lookup(name)
-		if flag == nil || flag.Hidden {
-			continue
-		}
-		label := "--" + flag.Name
-		if flag.Shorthand != "" {
-			label = "-" + flag.Shorthand + ", " + label
-		}
-		if flag.Value.Type() != "bool" {
-			label += " " + flag.Value.Type()
-		}
-		description := flag.Usage
-		if flag.Value.Type() != "bool" && flag.DefValue != "" {
-			description += fmt.Sprintf(" (default %q)", flag.DefValue)
-		}
-		if flag.Deprecated != "" {
-			description += " (DEPRECATED: " + flag.Deprecated + ")"
-		}
-		entries = append(entries, helpEntry{label: label, description: description})
-		if len(label) > labelWidth {
-			labelWidth = len(label)
-		}
-	}
-	if len(entries) == 0 {
-		return
-	}
-
-	fmt.Fprintf(out, "\n%s:\n", group.title)
-	descriptionWidth := 80 - labelWidth - 4
-	for _, entry := range entries {
-		lines := wrapCLIHelpText(entry.description, descriptionWidth)
-		fmt.Fprintf(out, "  %-*s  %s\n", labelWidth, entry.label, lines[0])
-		for _, line := range lines[1:] {
-			fmt.Fprintf(out, "  %*s  %s\n", labelWidth, "", line)
-		}
-	}
+func addProxyFlags(cmd *cobra.Command, opts *cliOptions) {
+	flags := cmd.Flags()
+	flags.StringVarP(&opts.proxiesPath, "proxies", "x", opts.proxiesPath, "JSON proxy list file or HTTPS URL; omit for direct egress")
+	flags.DurationVarP(&opts.proxyReuseGap, "proxy-reuse-min", "g", 0, "minimum gap before one proxy may handle another request, per route")
+	flags.IntVarP(&opts.proxyFailures, "proxy-failures", "f", opts.proxyFailures, "evict a proxy after this many consecutive failed requests")
+	flags.StringVarP(&opts.proxySavePath, "proxy-save", "s", "", "write surviving proxies and their run stats to this JSON file")
 }
 
-func wrapCLIHelpText(text string, width int) []string {
-	words := strings.Fields(text)
-	lines := make([]string, 0, 1)
-	var line string
-	for _, word := range words {
-		if line == "" {
-			line = word
-			continue
-		}
-		if len(line)+1+len(word) > width {
-			lines = append(lines, line)
-			line = word
-			continue
-		}
-		line += " " + word
+func addBruteFlags(cmd *cobra.Command, opts *cliOptions) {
+	flags := cmd.Flags()
+	flags.IntVarP(&opts.minSlugLength, "min", "m", opts.minSlugLength, "minimum brute-force slug length")
+	flags.IntVarP(&opts.maxSlugLength, "max", "M", opts.maxSlugLength, "maximum brute-force slug length, 13 at most")
+	flags.BoolVarP(&opts.resume, "resume", "R", false, "resume or checkpoint brute-force progress")
+}
+
+func newDiscoverCommand(runner cliRunner) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "discover",
+		Short: "Find company boards",
+		Long: `Find company boards and add them to the local database.
+
+  discover words FILE  check slugs generated from a company-name list
+  discover brute        check every lowercase slug in a length range`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
 	}
-	if line != "" {
-		lines = append(lines, line)
+	cmd.SetHelpFunc(coloredHelp)
+	cmd.AddCommand(newDiscoverWordsCommand(runner), newDiscoverBruteCommand(runner))
+	return cmd
+}
+
+func newDiscoverWordsCommand(runner cliRunner) *cobra.Command {
+	opts := newCLIOptions()
+	cmd := &cobra.Command{
+		Use:   "words FILE",
+		Short: "Check slugs generated from a company-name list",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			opts.words = args[0]
+			return runCLICommand(opts, runner)
+		},
 	}
-	if len(lines) == 0 {
-		return []string{""}
+	addProviderFlag(cmd, opts)
+	addRequestFlags(cmd, opts)
+	addProxyFlags(cmd, opts)
+	return cmd
+}
+
+func newDiscoverBruteCommand(runner cliRunner) *cobra.Command {
+	opts := newCLIOptions()
+	cmd := &cobra.Command{
+		Use:   "brute",
+		Short: "Check every lowercase slug in a length range",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			opts.brute = true
+			return runCLICommand(opts, runner)
+		},
 	}
-	return lines
+	addProviderFlag(cmd, opts)
+	addBruteFlags(cmd, opts)
+	addRequestFlags(cmd, opts)
+	addProxyFlags(cmd, opts)
+	return cmd
+}
+
+func newUpdateCommand(runner cliRunner) *cobra.Command {
+	opts := newCLIOptions()
+	cmd := &cobra.Command{
+		Use:   "update",
+		Short: "Refresh stored job listings for every known company",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			opts.update = true
+			opts.updateJobs = true
+			return runCLICommand(opts, runner)
+		},
+	}
+	addRequestFlags(cmd, opts)
+	addProxyFlags(cmd, opts)
+	return cmd
+}
+
+func newDashboardCommand(runner cliRunner) *cobra.Command {
+	opts := newCLIOptions()
+	cmd := &cobra.Command{
+		Use:   "dashboard",
+		Short: "Serve the local job dashboard",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			opts.dashboard = true
+			return runCLICommand(opts, runner)
+		},
+	}
+	cmd.Flags().StringVarP(&opts.dashboardAddress, "addr", "a", opts.dashboardAddress, "dashboard listen address, for example 127.0.0.1:9090")
+	return cmd
+}
+
+func newBenchCommand(runner cliRunner) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "bench",
+		Short: "Benchmark requests without changing the database",
+		Long: `Benchmark requests against a temporary database.
+
+  bench words FILE  benchmark slugs generated from a company-name list
+  bench brute        benchmark every lowercase slug in a length range`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
+	}
+	cmd.SetHelpFunc(coloredHelp)
+	cmd.AddCommand(newBenchWordsCommand(runner), newBenchBruteCommand(runner))
+	return cmd
+}
+
+func newBenchWordsCommand(runner cliRunner) *cobra.Command {
+	opts := newCLIOptions()
+	cmd := &cobra.Command{
+		Use:   "words FILE",
+		Short: "Benchmark a word list",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			opts.bench = true
+			opts.words = args[0]
+			return runCLICommand(opts, runner)
+		},
+	}
+	addProviderFlag(cmd, opts)
+	addRequestFlags(cmd, opts)
+	addProxyFlags(cmd, opts)
+	return cmd
+}
+
+func newBenchBruteCommand(runner cliRunner) *cobra.Command {
+	opts := newCLIOptions()
+	cmd := &cobra.Command{
+		Use:   "brute",
+		Short: "Benchmark a brute-force range",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			opts.bench = true
+			opts.brute = true
+			return runCLICommand(opts, runner)
+		},
+	}
+	addProviderFlag(cmd, opts)
+	addBruteFlags(cmd, opts)
+	addRequestFlags(cmd, opts)
+	addProxyFlags(cmd, opts)
+	return cmd
 }
 
 func validateCLIOptions(opts *cliOptions) (string, error) {
@@ -340,72 +320,36 @@ func validateCLIOptions(opts *cliOptions) (string, error) {
 	if opts.cooldown < 0 {
 		return "", errors.New("cooldown must not be negative")
 	}
-	if opts.proxiesPath == "" {
-		return "", errors.New("proxies must be \"off\" or a proxy list file path")
-	}
-	if opts.allowDirectFallback {
-		return "", errors.New("--allow-direct-fallback is disabled; select direct mode before the run with --proxies off")
-	}
 	if opts.proxyFailures < 1 {
 		return "", errors.New("proxy failures must be at least 1")
 	}
-	if opts.proxyProbeTimeout <= 0 {
-		return "", errors.New("proxy probe timeout must be greater than 0")
-	}
-	selectedPortals := 0
-	selectedProvider := ""
-	for name, selected := range opts.providerFlags {
-		if *selected {
-			selectedPortals++
-			selectedProvider = name
-		}
-	}
-	if selectedPortals > 1 {
-		return "", errors.New("choose only one provider flag")
-	}
-	provider := providerGreenhouse
-	if selectedProvider != "" {
-		provider = selectedProvider
-	}
-	if opts.words != "" && selectedProvider == "" {
-		options := make([]string, 0)
-		for _, name := range registeredProviders() {
-			options = append(options, "--"+name)
-		}
-		return "", fmt.Errorf("--words requires an explicit provider flag: %s", strings.Join(options, ", "))
-	}
 	if opts.resume && (!opts.brute || opts.bench || opts.words != "" || opts.dashboard || opts.update) {
-		return "", errors.New("--resume requires --brute and cannot be combined with --bench, --words, --dashboard, or --update")
+		return "", errors.New("--resume requires a brute-force run and cannot be combined with words, bench, dashboard, or update")
 	}
 	if opts.update != opts.updateJobs {
-		return "", errors.New("--update and --jobs must be used together")
+		return "", errors.New("update mode is inconsistent")
 	}
 	if opts.bench && opts.update {
-		return "", errors.New("--bench cannot be combined with --update or --jobs")
+		return "", errors.New("bench cannot be combined with update")
 	}
 	if opts.dashboard && (opts.bench || opts.update) {
-		return "", errors.New("--dashboard cannot be combined with --bench or --update")
+		return "", errors.New("dashboard cannot be combined with bench or update")
 	}
 	if opts.brute && maxSlugLength >= 6 {
 		log.Printf("warning: brute force up to length %d means %d candidates",
 			maxSlugLength, bruteCount(minSlugLength, maxSlugLength))
 	}
-	if opts.collectPath != "" {
-		if opts.brute || opts.words != "" || opts.bench || opts.update || opts.dashboard || opts.resume {
-			return "", errors.New("--collect-proxies cannot be combined with --brute, --words, --bench, --update/--jobs, --dashboard, or --resume")
-		}
-		if opts.collectIterations < 1 {
-			return "", errors.New("collect iterations must be at least 1")
-		}
+	provider := strings.TrimSpace(opts.provider)
+	if provider == "" {
+		provider = providerGreenhouse
+	}
+	if !supportedProvider(provider) {
+		return "", fmt.Errorf("unknown provider %q; choose one of: %s", provider, strings.Join(registeredProviders(), ", "))
 	}
 	return provider, nil
 }
 
 func executeCLI(opts *cliOptions, provider string) (returnErr error) {
-	if opts.collectPath != "" {
-		return errors.New("legacy --collect-proxies mode is disabled because it probes candidates against job-board endpoints")
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -465,7 +409,7 @@ func executeCLI(opts *cliOptions, provider string) (returnErr error) {
 
 	if opts.dashboard {
 		// The dashboard serves local data; no remote requests, no pool needed.
-		if opts.proxiesPath != "off" {
+		if opts.proxiesPath != "" && opts.proxiesPath != "off" {
 			log.Printf("--proxies has no effect with --dashboard")
 		}
 		if opts.proxySavePath != "" {
@@ -494,7 +438,7 @@ func runWork(ctx context.Context, database *db.DB, opts *cliOptions, provider st
 	limiter := newRequestLimiter(rate.NewLimiter(rate.Limit(opts.rps), burst), opts.cooldown)
 	var proxies *proxyPool
 	var err error
-	if opts.proxiesPath != "off" {
+	if opts.proxiesPath != "" && opts.proxiesPath != "off" {
 		// Select one manual route without probing job-board endpoints. Its
 		// transport health is learned only from the run's ordinary requests.
 		proxies, err = loadProxyPool(ctx, opts.proxiesPath, proxyPoolConfig{
@@ -502,7 +446,7 @@ func runWork(ctx context.Context, database *db.DB, opts *cliOptions, provider st
 			maxFailures:     opts.proxyFailures,
 			retryAfterFloor: time.Second,
 			maxCooldown:     opts.cooldown,
-		}, opts.proxyProbeTimeout, opts.requestTimeout, "")
+		}, 0, opts.requestTimeout, "")
 		if err != nil {
 			return err
 		}
@@ -646,29 +590,6 @@ func newClient(workers int, timeout time.Duration) *http.Client {
 			return nil
 		},
 	}
-}
-
-// buildProxySources resolves the candidate sources for --collect-proxies:
-// the --proxy-sources list wins, otherwise --proxies is used. Each
-// element is a file path or an http(s) URL.
-func buildProxySources(proxySources, proxiesPath string) ([]string, error) {
-	raw := proxySources
-	if raw == "" {
-		if proxiesPath == "off" {
-			return nil, errors.New("--collect-proxies needs --proxy-sources or --proxies pointing at candidate lists")
-		}
-		raw = proxiesPath
-	}
-	sources := make([]string, 0)
-	for _, part := range strings.Split(raw, ",") {
-		if part = strings.TrimSpace(part); part != "" {
-			sources = append(sources, part)
-		}
-	}
-	if len(sources) == 0 {
-		return nil, errors.New("proxy sources must be comma-separated files or URLs")
-	}
-	return sources, nil
 }
 
 func feedWordlist(path string, emit func(string) bool) error {

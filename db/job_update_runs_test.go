@@ -829,8 +829,8 @@ func (readOnlyRejectingConn) QueryContext(_ context.Context, query string, _ []d
 	}
 	if strings.Contains(query, "FROM job_update_targets WHERE run_id") {
 		return &progressRows{
-			columns: []string{"completed_count", "pending_count", "failed_count"},
-			values:  [][]driver.Value{{int64(1), int64(1), int64(0)}},
+			columns: []string{"completed_count", "pending_count", "failed_count", "gone_count"},
+			values:  [][]driver.Value{{int64(1), int64(1), int64(0), int64(0)}},
 		}, nil
 	}
 	return nil, errors.New("unexpected progress query")
@@ -895,6 +895,127 @@ func TestExpiredJobUpdateOwnerIsFencedOnTakeover(t *testing.T) {
 	}
 	if err := database.ReplaceProviderJobsAndCompleteTarget(ctx, secondOwner, pending[0], []Job{{JobKey: "current"}}); err != nil {
 		t.Fatalf("current owner could not commit target: %v", err)
+	}
+}
+
+func TestMarkJobUpdateTargetGoneCompletesRunAndHidesCompany(t *testing.T) {
+	ctx := context.Background()
+	database, err := New(ctx, filepath.Join(t.TempDir(), "gone.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	for _, slug := range []string{"dead", "alive"} {
+		if err := database.AddCompanyForProvider(ctx, "greenhouse", slug); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run, pending, err := database.BeginOrResumeJobUpdateRun(ctx, []JobUpdateTarget{
+		{Provider: "greenhouse", CompanySlug: "dead"},
+		{Provider: "greenhouse", CompanySlug: "alive"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 2 {
+		t.Fatalf("pending targets = %+v, want both", pending)
+	}
+	targets := map[string]JobUpdateTarget{}
+	for _, target := range pending {
+		targets[target.CompanySlug] = target
+	}
+
+	if err := database.MarkJobUpdateTargetGone(ctx, run, targets["dead"], "company not found"); err != nil {
+		t.Fatal(err)
+	}
+	progress, err := database.JobUpdateRunProgress(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if progress.GoneCount != 1 || progress.PendingCount != 1 || progress.FailedCount != 0 {
+		t.Fatalf("progress = %+v, want 1 gone, 1 pending, 0 failed", progress)
+	}
+
+	companies, err := database.CompaniesForProvider(ctx, "greenhouse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(companies) != 1 || companies[0] != "alive" {
+		t.Fatalf("active companies = %v, want [alive]", companies)
+	}
+
+	if err := database.ReplaceProviderJobsAndCompleteTarget(ctx, run, targets["alive"], []Job{{JobKey: "job-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CompleteJobUpdateRun(ctx, run); err != nil {
+		t.Fatalf("complete run with a gone target: %v", err)
+	}
+
+	if err := database.AddCompanyForProvider(ctx, "greenhouse", "dead"); err != nil {
+		t.Fatal(err)
+	}
+	companies, err = database.CompaniesForProvider(ctx, "greenhouse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(companies) != 2 {
+		t.Fatalf("companies after rediscovery = %v, want dead and alive", companies)
+	}
+}
+
+func TestProviderCompaniesGoneAtMigrationIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "gone-migration.db")
+
+	raw, err := sql.Open("turso", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ExecContext(ctx, `
+		CREATE TABLE provider_companies (
+			provider TEXT NOT NULL,
+			name TEXT NOT NULL,
+			PRIMARY KEY (provider, name)
+		);
+		INSERT INTO provider_companies(provider, name) VALUES ('lever', 'existing');
+	`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		database, err := New(ctx, path)
+		if err != nil {
+			t.Fatalf("open attempt %d: %v", attempt, err)
+		}
+		var goneAt string
+		if err := database.conn.QueryRowContext(ctx,
+			"SELECT gone_at FROM provider_companies WHERE provider = 'lever' AND name = 'existing'",
+		).Scan(&goneAt); err != nil {
+			database.Close()
+			t.Fatalf("gone_at column on attempt %d: %v", attempt, err)
+		}
+		if goneAt != "" {
+			database.Close()
+			t.Fatalf("existing company gone_at = %q on attempt %d, want empty", goneAt, attempt)
+		}
+		companies, err := database.CompaniesForProvider(ctx, "lever")
+		if err != nil {
+			database.Close()
+			t.Fatal(err)
+		}
+		if len(companies) != 1 || companies[0] != "existing" {
+			database.Close()
+			t.Fatalf("active companies on attempt %d = %v, want [existing]", attempt, companies)
+		}
+		if err := database.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

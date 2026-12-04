@@ -105,8 +105,8 @@ func updateAllJobs(
 	if run.Resumed {
 		action = "resuming"
 	}
-	log.Printf("Job update %s (run %s): %d/%d companies complete, %d pending",
-		action, run.ID, run.CompletedCount, run.TargetCount, run.PendingCount)
+	log.Printf("Job update %s (run %s): %d/%d companies complete, %d gone, %d pending",
+		action, run.ID, run.CompletedCount, run.TargetCount, run.GoneCount, run.PendingCount)
 	if run.TargetCount == 0 {
 		log.Printf("No companies to update; discover companies first")
 	}
@@ -146,8 +146,8 @@ func updateAllJobs(
 		pauseErr := database.PauseJobUpdateRun(pauseCtx, run, stopProvider, stopStatus, stopReason, retryAt)
 		cancelPause()
 		if progress != nil {
-			log.Printf("Job update paused (run %s): %d/%d companies complete, %d pending, %d failed",
-				run.ID, progress.CompletedCount, progress.TargetCount, progress.PendingCount, progress.FailedCount)
+			log.Printf("Job update paused (run %s): %d/%d companies complete, %d gone, %d pending, %d failed",
+				run.ID, progress.CompletedCount, progress.TargetCount, progress.GoneCount, progress.PendingCount, progress.FailedCount)
 		}
 		if stop != nil {
 			if !retryAt.IsZero() {
@@ -173,7 +173,7 @@ func updateAllJobs(
 		cancelPause()
 		return errors.Join(fmt.Errorf("complete job update run: %w", err), pauseErr)
 	}
-	log.Printf("Job update completed (run %s): %d/%d companies complete", run.ID, progress.CompletedCount, progress.TargetCount)
+	log.Printf("Job update completed (run %s): %d/%d companies complete, %d gone", run.ID, progress.CompletedCount, progress.TargetCount, progress.GoneCount)
 	return nil
 }
 
@@ -213,8 +213,8 @@ func heartbeatJobUpdateRun(
 				}
 				if progress.CompletedCount != lastCompleted {
 					lastCompleted = progress.CompletedCount
-					log.Printf("Job update progress (run %s): %d/%d companies complete, %d pending",
-						run.ID, progress.CompletedCount, progress.TargetCount, progress.PendingCount)
+					log.Printf("Job update progress (run %s): %d/%d companies complete, %d gone, %d pending",
+						run.ID, progress.CompletedCount, progress.TargetCount, progress.GoneCount, progress.PendingCount)
 				}
 			}
 			if err != nil {
@@ -300,6 +300,14 @@ func updateJobTargets(
 						stopMu.Unlock()
 						continue
 					}
+					if errors.Is(err, errCompanyNotFound) {
+						if recordErr := recordJobUpdateTargetGone(database, run, target, err.Error()); recordErr != nil {
+							recordFatal(fmt.Errorf("persist gone target progress: %w", recordErr))
+							continue
+						}
+						log.Printf("%s/%s: company board is gone; later updates skip it", target.Provider, target.CompanySlug)
+						continue
+					}
 					if runCtx.Err() != nil {
 						if recordErr := recordJobUpdateTargetFailure(database, run, target, "request interrupted"); recordErr != nil {
 							recordFatal(fmt.Errorf("persist interrupted target progress: %w", recordErr))
@@ -375,6 +383,12 @@ func jobUpdateErrorCategory(err error) string {
 func recordJobUpdateTargetFailure(database *db.DB, run *db.JobUpdateRun, target db.JobUpdateTarget, category string) error {
 	return retryJobUpdateDBOperation(context.Background(), run.ID, "failed target progress write", func(ctx context.Context) error {
 		return database.RecordJobUpdateTargetFailure(ctx, run, target, category)
+	})
+}
+
+func recordJobUpdateTargetGone(database *db.DB, run *db.JobUpdateRun, target db.JobUpdateTarget, reason string) error {
+	return retryJobUpdateDBOperation(context.Background(), run.ID, "gone target progress write", func(ctx context.Context) error {
+		return database.MarkJobUpdateTargetGone(ctx, run, target, reason)
 	})
 }
 
@@ -464,6 +478,12 @@ func fetchGreenhouseJobs(
 				stop := destinationStopError(providerGreenhouse, res)
 				lease.release(proxyOutcomeFailed, 0)
 				return nil, limiter.stopProvider(stop)
+			} else if res.StatusCode == http.StatusNotFound {
+				// The board token is gone. Report it as terminal so the update
+				// run can finish instead of retrying a dead slug every time.
+				res.Body.Close()
+				lease.release(proxyOutcomeOK, 0)
+				return nil, fmt.Errorf("greenhouse company %q was not found: %w", slug, errCompanyNotFound)
 			} else if res.StatusCode >= 500 {
 				res.Body.Close()
 				lease.release(proxyOutcomeFailed, 0)

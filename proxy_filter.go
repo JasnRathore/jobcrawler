@@ -329,20 +329,14 @@ and use proxies you are authorized to use.`,
 			return executeProxyFilter(cmd.Context(), cmd.OutOrStdout(), args[0], cfg, uniqueHosts, outputPath, failuresPath)
 		},
 	}
-	command.Flags().StringVarP(&outputPath, "output", "o", "", "write survivors to this .json file instead of stdout")
-	command.Flags().StringVar(&failuresPath, "failures", "", "write dead candidates to this .json file for review")
-	command.Flags().IntVar(&rounds, "rounds", 2, "connection attempts per candidate (1-10)")
-	command.Flags().IntVar(&concurrency, "concurrency", 64, "parallel probes, between 1 and 512")
-	command.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "per-attempt timeout, e.g. 5s or 15s")
-	command.Flags().BoolVar(&allRounds, "all-rounds", false, "survive only candidates that pass every attempt")
-	command.Flags().BoolVar(&uniqueHosts, "unique-hosts", false, "keep only the best entry per host before checking")
-	command.SetHelpFunc(func(command *cobra.Command, _ []string) {
-		out := command.OutOrStdout()
-		fmt.Fprintf(out, "%s\n\n%s\n\nUsage:\n  %s [flags]\n\nFlags:\n%s",
-			command.Short, strings.TrimSpace(command.Long), command.CommandPath(), command.Flags().FlagUsages())
-		if example := strings.Trim(command.Example, "\n"); example != "" {
-			fmt.Fprintf(out, "\nExamples:\n%s\n", example)
-		}
-	})
+	flags := command.Flags()
+	flags.StringVarP(&outputPath, "output", "o", "", "write survivors to this .json file instead of stdout")
+	flags.StringVarP(&failuresPath, "failures", "f", "", "write dead candidates to this .json file for review")
+	flags.IntVarP(&rounds, "rounds", "n", 2, "connection attempts per candidate (1-10)")
+	flags.IntVarP(&concurrency, "concurrency", "c", 64, "parallel probes, between 1 and 512")
+	flags.DurationVarP(&timeout, "timeout", "t", 10*time.Second, "per-attempt timeout, e.g. 5s or 15s")
+	flags.BoolVarP(&allRounds, "all-rounds", "A", false, "survive only candidates that pass every attempt")
+	flags.BoolVarP(&uniqueHosts, "unique-hosts", "u", false, "keep only the best entry per host before checking")
+	command.SetHelpFunc(coloredHelp)
 	return command
 }

@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS job_update_checkpoints (
 CREATE TABLE IF NOT EXISTS provider_companies (
     provider TEXT NOT NULL,
     name TEXT NOT NULL,
+    gone_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (provider, name)
 );
 

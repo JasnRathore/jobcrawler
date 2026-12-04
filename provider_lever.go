@@ -53,7 +53,7 @@ func (p leverProvider) FetchJobs(
 		return nil, err
 	}
 	if !response.ok {
-		return nil, fmt.Errorf("Lever company %q was not found", slug)
+		return nil, fmt.Errorf("Lever company %q was not found: %w", slug, errCompanyNotFound)
 	}
 	return parseLeverJobs(slug, response.body)
 }

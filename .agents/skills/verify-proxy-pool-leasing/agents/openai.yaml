@@ -1,0 +1,3 @@
+interface:
+  display_name: "Verify Proxy Pool Leasing"
+  short_description: "Exhaustively check proxy lease exclusivity and fail-closed routing"
