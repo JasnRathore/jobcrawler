@@ -8,7 +8,7 @@ reference.txt
 failedc.txt
 failed.txt
 .env
-scripts/.playwright/profile/
+scripts/
 /frontend
 crawler.exe
 free-proxy-list.json
