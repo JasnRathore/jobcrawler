@@ -37,7 +37,10 @@ The output is written to `site/dist/`.
 
 ## Deploy to Cloudflare Pages
 
-Connect the repository in the Cloudflare Pages dashboard and use:
+### Git integration (recommended)
+
+In the Cloudflare dashboard, open **Workers & Pages → Create → Pages →
+Connect to Git**, select the repository, and use:
 
 | Setting | Value |
 | --- | --- |
@@ -46,14 +49,20 @@ Connect the repository in the Cloudflare Pages dashboard and use:
 | Build command | `npm run build` |
 | Build output directory | `dist` |
 
-Or deploy from the command line:
+The first push to the production branch deploys the site. Later pushes
+redeploy automatically, and other branches get preview deployments.
+
+### Direct upload
 
 ```powershell
 cd site
-npm run build
-npx wrangler pages deploy dist --project-name crawler-docs
+npx wrangler login
+npm run deploy
 ```
 
+`npx wrangler login` is only needed once. `npm run deploy` builds the site and
+uploads `dist/` with `npx wrangler pages deploy dist --project-name crawler-docs`.
+The first deploy asks to create the `crawler-docs` project; accept it.
 `wrangler.toml` already sets `pages_build_output_dir = "./dist"`.
 
 ## Adding a document
