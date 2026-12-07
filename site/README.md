@@ -64,3 +64,19 @@ The platform collection is ordered by the numbered list in
 `../specs/platform-monorepo/README.md`. Other collections follow
 `README.md`, `PRODUCT.md`, `SPEC.md`, `TECH.md`, `DESIGN.md`,
 `CURRENT_STATE.md`, `RESEARCH.md`, then alphabetical order.
+
+## Design references
+
+The layout follows real documentation and developer-tool screens from
+[pixlpin](https://pixlpin.com):
+
+- [OpenAI Platform — API docs](https://pixlpin.com/apps/openai-platform)
+  for the persistent sidebar, article column, breadcrumb, and the code panel
+  with a language label and copy action.
+- [Higgsfield — skill detail](https://pixlpin.com/apps/higgsfield)
+  for the dark documentation body and restrained single-accent palette.
+- [Linear — home](https://pixlpin.com/apps/linear-web)
+  for the collection index structure: sidebar, short intro, and linked cards.
+- [Lovable — app detail](https://pixlpin.com/apps/lovable-ucht)
+  for the compact breadcrumb and title block above long-form content.
+

@@ -37,6 +37,29 @@ const GROUP_SUMMARIES = {
     'Runtime boundaries, contracts, data and state models, and the delivery plan for the public catalog, admin platform, and managed runners.',
 };
 
+const SHORT_TITLES = {
+  'specs/platform-monorepo/README.md': 'Overview',
+  'specs/platform-monorepo/ARCHITECTURE.md': 'Architecture',
+  'specs/platform-monorepo/DECISIONS.md': 'Decisions',
+  'specs/platform-monorepo/INTERFACES.md': 'Interfaces',
+  'specs/platform-monorepo/DATA_MODEL.md': 'Data model',
+  'specs/platform-monorepo/STATE_MODEL.md': 'State model',
+  'specs/platform-monorepo/OPERATIONS.md': 'Operations',
+  'specs/platform-monorepo/MIGRATION.md': 'Migration',
+  'specs/platform-monorepo/CAPABILITY_MAP.md': 'Capability map',
+  'specs/platform-monorepo/IMPLEMENTATION_PLAN.md': 'Implementation plan',
+  'specs/platform-monorepo/RESEARCH.md': 'Research',
+  'specs/platform-monorepo/STATECHART.md': 'Lease safety model',
+  'specs/platform-monorepo/PROVIDER_POLICY.md': 'Provider policy',
+};
+
+const START_HERE = [
+  'specs/platform-monorepo/ARCHITECTURE.md',
+  'specs/platform-monorepo/DECISIONS.md',
+  'specs/platform-monorepo/INTERFACES.md',
+  'specs/platform-monorepo/IMPLEMENTATION_PLAN.md',
+];
+
 const marked = new Marked({ gfm: true });
 
 const warnings = [];
@@ -68,6 +91,10 @@ function groupKeyOf(rel) {
 
 function groupLabel(key) {
   return GROUP_LABELS[key] ?? key.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function navTitle(doc) {
+  return SHORT_TITLES[doc.rel] ?? doc.title;
 }
 
 function docSlug(rel) {
@@ -127,7 +154,15 @@ function summaryOf(markdown) {
     }
     buffer.push(trimmed);
   }
-  return stripInline(buffer.join(' ')).slice(0, 180);
+
+  const text = stripInline(buffer.join(' '));
+  if (text.length <= 170) return text;
+
+  const cut = text.slice(0, 170);
+  const sentence = cut.lastIndexOf('. ');
+  if (sentence > 60) return cut.slice(0, sentence + 1);
+  const space = cut.lastIndexOf(' ');
+  return `${cut.slice(0, space > 0 ? space : 170)}…`;
 }
 
 function plainText(markdown) {
@@ -173,6 +208,7 @@ for (const abs of markdownFiles) {
     groupKey: groupKeyOf(rel),
     title: firstHeading(markdown),
     summary: summaryOf(markdown),
+    minutes: Math.max(1, Math.round(plainText(markdown).split(/\s+/).filter(Boolean).length / 220)),
     headings: [],
     html: '',
   });
@@ -252,6 +288,14 @@ function renderDocument(doc) {
     return `${attr}="${escapeHtml(resolved.href)}"${external}`;
   });
 
+  html = html.replace(/<pre><code( class="language-([^"]*)")?>([\s\S]*?)<\/code><\/pre>/g, (match, classAttr, language, code) => {
+    const label = (language || 'code').toUpperCase();
+    return `<div class="code-block">
+  <div class="code-head"><span>${escapeHtml(label)}</span><button class="copy-button" type="button" data-copy>Copy</button></div>
+  <pre><code${classAttr ?? ''}>${code}</code></pre>
+</div>`;
+  });
+
   doc.html = html;
 }
 
@@ -316,7 +360,7 @@ function sidebarView(current) {
       const items = group.docs
         .map((doc) => {
           const active = doc.rel === current.rel;
-          return `<li><a href="/${doc.url}"${active ? ' aria-current="page"' : ''}>${escapeHtml(doc.title)}</a></li>`;
+          return `<li><a href="/${doc.url}"${active ? ' aria-current="page"' : ''}>${escapeHtml(navTitle(doc))}</a></li>`;
         })
         .join('');
       return `<details class="nav-group" open>
@@ -343,10 +387,10 @@ function railView(doc) {
   const sources = [...(backlinks.get(doc.rel) ?? [])]
     .map((rel) => byRel.get(rel))
     .filter(Boolean)
-    .sort((a, b) => a.title.localeCompare(b.title));
+    .sort((a, b) => navTitle(a).localeCompare(navTitle(b)));
   const linked = sources.length
     ? `<ul class="backlinks">${sources
-        .map((source) => `<li><a href="/${source.url}">${escapeHtml(source.title)}</a><span>${escapeHtml(groupLabel(source.groupKey))}</span></li>`)
+        .map((source) => `<li><a href="/${source.url}">${escapeHtml(navTitle(source))}</a><span>${escapeHtml(groupLabel(source.groupKey))}</span></li>`)
         .join('')}</ul>`
     : '<p class="rail-empty">No other document links here yet.</p>';
 
@@ -362,7 +406,7 @@ function pagerView(doc) {
   if (!previous && !next) return '';
   const link = (target, direction) =>
     target
-      ? `<a class="pager-link ${direction}" href="/${target.url}"><span>${direction === 'prev' ? 'Previous' : 'Next'}</span><strong>${escapeHtml(target.title)}</strong></a>`
+      ? `<a class="pager-link ${direction}" href="/${target.url}"><span>${direction === 'prev' ? 'Previous' : 'Next'}</span><strong>${escapeHtml(navTitle(target))}</strong></a>`
       : '<span></span>';
   return `<nav class="pager" aria-label="Document navigation">${link(previous, 'prev')}${link(next, 'next')}</nav>`;
 }
@@ -423,6 +467,13 @@ function docPage(doc) {
   <a href="/index.html">Docs</a><span aria-hidden="true">/</span><span>${escapeHtml(groupLabel(doc.groupKey))}</span><span aria-hidden="true">/</span><span aria-current="page">${escapeHtml(doc.title)}</span>
 </nav>`;
 
+  const meta = `<div class="doc-meta">
+  <span>${escapeHtml(groupLabel(doc.groupKey))}</span>
+  <span>${doc.minutes} min read</span>
+  <span><code>${escapeHtml(doc.rel)}</code></span>
+</div>`;
+  const article = doc.html.replace('</h1>', `</h1>${meta}`);
+
   return layout({
     title: `${doc.title} · ${SITE_NAME}`,
     description: doc.summary,
@@ -430,7 +481,7 @@ function docPage(doc) {
     rail: railView(doc),
     content: `${breadcrumb}
 <article class="prose">
-${doc.html}
+${article}
 </article>
 ${pagerView(doc)}
 <footer class="page-footer">Source: <code>${escapeHtml(doc.rel)}</code></footer>`,
@@ -439,6 +490,17 @@ ${pagerView(doc)}
 
 function homePage() {
   const buildDate = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const quickLinks = START_HERE.map((rel) => byRel.get(rel))
+    .filter(Boolean)
+    .map(
+      (doc, index) => `<a class="quick-link" href="/${doc.url}">
+  <span class="quick-index">${String(index + 1).padStart(2, '0')}</span>
+  <strong>${escapeHtml(navTitle(doc))}</strong>
+  <p>${escapeHtml(doc.summary)}</p>
+</a>`,
+    )
+    .join('\n');
+
   const cards = groups
     .map((group) => {
       const first = group.docs[0];
@@ -458,7 +520,7 @@ function homePage() {
 ${group.docs
   .map(
     (doc) =>
-      `<tr><td><a href="/${doc.url}">${escapeHtml(doc.title)}</a><span class="index-path">${escapeHtml(doc.rel)}</span></td><td>${escapeHtml(doc.summary)}</td></tr>`,
+      `<tr><td><a href="/${doc.url}">${escapeHtml(navTitle(doc))}</a><span class="index-path">${escapeHtml(doc.rel)}</span></td><td>${escapeHtml(doc.summary)}</td></tr>`,
   )
   .join('\n')}`,
     )
@@ -483,6 +545,10 @@ ${group.docs
     <div><dt>Collections</dt><dd>${groups.length}</dd></div>
     <div><dt>Built</dt><dd>${buildDate}</dd></div>
   </dl>
+</section>
+<section class="start-here" aria-labelledby="start-here-heading">
+  <div class="section-heading"><h2 id="start-here-heading">Start here</h2><p>The four documents that define the platform.</p></div>
+  <div class="quick-links">${quickLinks}</div>
 </section>
 <section class="collections" aria-labelledby="collections-heading">
   <div class="section-heading"><h2 id="collections-heading">Collections</h2><p>Specifications grouped by the work they describe.</p></div>

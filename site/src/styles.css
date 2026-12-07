@@ -54,7 +54,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
-  font-size: 15.5px;
+  font-size: 15px;
   line-height: 1.65;
   -webkit-font-smoothing: antialiased;
 }
@@ -111,8 +111,8 @@ a:hover {
   height: 1.9rem;
   border-radius: 8px;
   color: #04121c;
-  background: linear-gradient(135deg, #7dd3fc, #a78bfa);
-  box-shadow: 0 4px 14px rgba(125, 211, 252, 0.22);
+  background: linear-gradient(135deg, #7dd3fc, #38bdf8);
+  box-shadow: 0 2px 10px rgba(56, 189, 248, 0.18);
 }
 
 .brand-text em {
@@ -306,10 +306,10 @@ kbd {
 
 .nav-group li a {
   display: block;
-  padding: 0.32rem 0.55rem;
-  border-radius: 6px;
+  padding: 0.28rem 0.55rem;
+  border-radius: 5px;
   color: var(--muted);
-  font-size: 0.845rem;
+  font-size: 0.825rem;
   line-height: 1.4;
 }
 
@@ -427,15 +427,39 @@ kbd {
   color: var(--border);
 }
 
+.doc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0 0 1.9rem;
+  color: var(--faint);
+  font-size: 0.73rem;
+}
+
+.doc-meta span + span::before {
+  content: "·";
+  margin-right: 0.7rem;
+  color: var(--border);
+}
+
+.doc-meta code {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  font-size: 0.7rem;
+}
+
 .prose {
   max-width: 52rem;
 }
 
 .prose h1 {
-  margin: 0 0 1.1rem;
-  font-size: clamp(1.85rem, 3.4vw, 2.35rem);
-  line-height: 1.15;
-  letter-spacing: -0.025em;
+  margin: 0 0 0.7rem;
+  font-size: clamp(1.7rem, 3vw, 2.15rem);
+  line-height: 1.18;
+  letter-spacing: -0.022em;
 }
 
 .prose h2 {
@@ -529,15 +553,46 @@ kbd {
   word-break: break-word;
 }
 
+.prose .doc-meta code {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  font-size: 0.72rem;
+  word-break: normal;
+}
+
 .prose pre {
-  position: relative;
-  margin: 1.15rem 0;
+  margin: 0;
   padding: 1rem 1.1rem;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  background: var(--code-bg);
+  border: 0;
+  border-radius: 0;
+  background: none;
   overflow-x: auto;
   line-height: 1.6;
+}
+
+.code-block {
+  margin: 1.15rem 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--code-bg);
+  overflow: hidden;
+}
+
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.3rem 0.45rem 0.3rem 0.85rem;
+  border-bottom: 1px solid var(--border-soft);
+  background: color-mix(in srgb, var(--panel) 72%, transparent);
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
 }
 
 .prose pre code {
@@ -550,24 +605,22 @@ kbd {
 }
 
 .copy-button {
-  position: absolute;
-  top: 0.45rem;
-  right: 0.45rem;
-  padding: 0.18rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--panel);
-  color: var(--muted);
+  padding: 0.12rem 0.45rem;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--faint);
   font-family: var(--font);
-  font-size: 0.68rem;
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.12s ease;
 }
 
-.prose pre:hover .copy-button,
-.copy-button:focus-visible {
-  opacity: 1;
+.copy-button:hover {
+  border-color: var(--border);
+  background: var(--panel);
+  color: var(--text);
 }
 
 .prose blockquote {
@@ -703,9 +756,9 @@ kbd {
 
 .hero h1 {
   margin: 0;
-  font-size: clamp(2.2rem, 5.5vw, 3.6rem);
-  line-height: 1.06;
-  letter-spacing: -0.035em;
+  font-size: clamp(2.1rem, 4.8vw, 3.15rem);
+  line-height: 1.08;
+  letter-spacing: -0.032em;
 }
 
 .lede {
@@ -756,7 +809,7 @@ kbd {
   display: flex;
   flex-wrap: wrap;
   gap: 0;
-  margin: 2.6rem 0 0;
+  margin: 2.2rem 0 0;
   padding: 0;
 }
 
@@ -810,20 +863,66 @@ kbd {
   gap: 0.9rem;
 }
 
+.start-here {
+  margin-bottom: clamp(3rem, 6vw, 4.5rem);
+}
+
+.quick-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.65rem;
+}
+
+.quick-link {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.95rem 1.05rem;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--text);
+  transition: border-color 0.15s ease;
+}
+
+.quick-link:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  color: var(--text);
+}
+
+.quick-index {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  letter-spacing: 0.08em;
+}
+
+.quick-link strong {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.quick-link p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
 .card {
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
-  padding: 1.15rem 1.2rem 1.05rem;
+  padding: 1.1rem 1.15rem 1rem;
   border: 1px solid var(--border-soft);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--panel);
   color: var(--text);
   transition: border-color 0.15s ease, transform 0.15s ease;
 }
 
 .card:hover {
-  transform: translateY(-2px);
+  transform: translateY(-1px);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
   color: var(--text);
 }

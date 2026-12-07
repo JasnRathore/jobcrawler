@@ -179,27 +179,23 @@ document.addEventListener('keydown', (event) => {
 
 /* --------------------------------------------------------------- copy code */
 
-document.querySelectorAll('.prose pre').forEach((pre) => {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'copy-button';
-  button.textContent = 'Copy';
-  button.addEventListener('click', async () => {
-    const text = pre.querySelector('code')?.innerText ?? pre.innerText;
-    try {
-      await navigator.clipboard.writeText(text);
-      button.textContent = 'Copied';
-      setTimeout(() => {
-        button.textContent = 'Copy';
-      }, 1400);
-    } catch {
-      button.textContent = 'Failed';
-      setTimeout(() => {
-        button.textContent = 'Copy';
-      }, 1400);
-    }
-  });
-  pre.append(button);
+document.addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-copy]');
+  if (!button) return;
+  const block = button.closest('.code-block') ?? button.closest('pre');
+  const text = block?.querySelector('code')?.innerText ?? '';
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = 'Copied';
+    setTimeout(() => {
+      button.textContent = 'Copy';
+    }, 1400);
+  } catch {
+    button.textContent = 'Failed';
+    setTimeout(() => {
+      button.textContent = 'Copy';
+    }, 1400);
+  }
 });
 
 /* ------------------------------------------------------------- table of contents */
