@@ -168,7 +168,7 @@ a:hover {
   border-radius: 8px;
   color: var(--text);
   text-decoration: none;
-  transition: background-color 160ms var(--ease), color 160ms var(--ease), opacity 160ms var(--ease);
+  transition: background-color 160ms var(--ease), color 160ms var(--ease);
 }
 
 .row:active {
@@ -190,11 +190,6 @@ a:hover {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   transition: color 160ms var(--ease);
-}
-
-.list .row,
-.foot-nav .row {
-  transition: background-color 160ms var(--ease), color 160ms var(--ease), opacity 160ms var(--ease);
 }
 
 .inline-links {
@@ -222,16 +217,6 @@ a:hover {
 
   .row:hover .row-meta {
     color: var(--muted);
-  }
-
-  .list:hover .row,
-  .foot-nav:hover .row {
-    opacity: 0.62;
-  }
-
-  .list .row:hover,
-  .foot-nav .row:hover {
-    opacity: 1;
   }
 }
 
