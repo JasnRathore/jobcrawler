@@ -6,8 +6,8 @@ the root project documents (`README.md`, `DESIGN.md`, `GLOSSARY.md`).
 Every build produces:
 
 - one static HTML page per document
-- a grouped sidebar with previous/next navigation
-- a per-page table of contents and backlinks
+- a single-column index on the home page, grouped by collection
+- previous/next navigation and backlinks on each document page
 - client-side search over titles, headings, and body text
 - copied contracts and model artifacts so document links resolve
 
@@ -56,7 +56,7 @@ npx wrangler pages deploy dist --project-name crawler-docs
 ## Adding a document
 
 Add a Markdown file under `../specs/<collection>/`. The next build picks it up,
-derives its title from the first `#` heading, and adds it to the sidebar. Links
+derives its title from the first `#` heading, and adds it to the home index. Links
 to other `.md` files are rewritten to their generated pages and become
 backlinks.
 
@@ -65,18 +65,20 @@ The platform collection is ordered by the numbered list in
 `README.md`, `PRODUCT.md`, `SPEC.md`, `TECH.md`, `DESIGN.md`,
 `CURRENT_STATE.md`, `RESEARCH.md`, then alphabetical order.
 
-## Design references
+## Design direction
 
-The layout follows real documentation and developer-tool screens from
-[pixlpin](https://pixlpin.com):
+The site is a single-column index in the "design engineer minimalist"
+style: a 640px reading column, no navbar, sidebar, rail, cards, or shadows.
+Hierarchy comes from small type-size changes and gray values rather than
+large display type. Document rows are flex rows that expand into a soft
+`#F4F4F5` pill on hover, with sibling rows dimming.
 
-- [OpenAI Platform — API docs](https://pixlpin.com/apps/openai-platform)
-  for the persistent sidebar, article column, breadcrumb, and the code panel
-  with a language label and copy action.
-- [Higgsfield — skill detail](https://pixlpin.com/apps/higgsfield)
-  for the dark documentation body and restrained single-accent palette.
-- [Linear — home](https://pixlpin.com/apps/linear-web)
-  for the collection index structure: sidebar, short intro, and linked cards.
-- [Lovable — app detail](https://pixlpin.com/apps/lovable-ucht)
-  for the compact breadcrumb and title block above long-form content.
+Reference points:
+
+- [shud.in](https://shud.in/) for the centered column and quiet type scale.
+- [ryhan.me](https://ryhan.me/) for the index list rhythm.
+- [ja.mt](https://ja.mt/) for the tiny gray section labels.
+- [deeplakhani.co](https://deeplakhani.co/) for the row hover treatment.
+- [marco.fyi](https://www.marco.fyi/) for restrained metadata.
+- [benji.org](https://benji.org/) for long-form reading with no chrome.
 

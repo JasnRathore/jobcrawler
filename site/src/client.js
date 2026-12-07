@@ -1,42 +1,4 @@
-/* Client behaviour for the static docs site: theme, mobile nav, search, TOC. */
-
-const html = document.documentElement;
-
-/* ------------------------------------------------------------------ theme */
-
-const themeToggle = document.getElementById('theme-toggle');
-if (themeToggle) {
-  const sun =
-    '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
-  const moon =
-    '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>';
-  themeToggle.innerHTML = `<span class="icon-sun">${sun}</span><span class="icon-moon">${moon}</span>`;
-  themeToggle.addEventListener('click', () => {
-    const next = html.dataset.theme === 'light' ? 'dark' : 'light';
-    html.dataset.theme = next;
-    try {
-      localStorage.setItem('theme', next);
-    } catch {
-      /* storage can be unavailable */
-    }
-  });
-}
-
-/* -------------------------------------------------------------- mobile nav */
-
-const menuToggle = document.getElementById('menu-toggle');
-const navScrim = document.querySelector('.nav-scrim');
-
-function setNav(open) {
-  document.body.classList.toggle('nav-open', open);
-  menuToggle?.setAttribute('aria-expanded', String(open));
-}
-
-menuToggle?.addEventListener('click', () => setNav(!document.body.classList.contains('nav-open')));
-navScrim?.addEventListener('click', () => setNav(false));
-document.querySelectorAll('.sidebar a').forEach((link) => link.addEventListener('click', () => setNav(false)));
-
-/* ----------------------------------------------------------------- search */
+/* Client behaviour for the static docs site: search and copy. */
 
 const searchModal = document.getElementById('search-modal');
 const searchInput = document.getElementById('search-input');
@@ -121,6 +83,7 @@ function moveActive(delta) {
 }
 
 function openSearch() {
+  if (!searchModal) return;
   searchModal.hidden = false;
   document.body.classList.add('search-open');
   searchInput.value = '';
@@ -129,11 +92,17 @@ function openSearch() {
 }
 
 function closeSearch() {
+  if (!searchModal) return;
   searchModal.hidden = true;
   document.body.classList.remove('search-open');
 }
 
-document.getElementById('search-open')?.addEventListener('click', openSearch);
+document.querySelectorAll('[data-search-open], #search-open').forEach((element) => {
+  element.addEventListener('click', (event) => {
+    event.preventDefault();
+    openSearch();
+  });
+});
 searchModal?.querySelectorAll('[data-search-close]').forEach((element) => element.addEventListener('click', closeSearch));
 
 searchInput?.addEventListener('input', () => renderResults(searchInput.value));
@@ -165,9 +134,8 @@ document.addEventListener('keydown', (event) => {
   const target = event.target;
   const typing = target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable);
 
-  if (event.key === 'Escape') {
-    if (!searchModal?.hidden) closeSearch();
-    setNav(false);
+  if (event.key === 'Escape' && !searchModal?.hidden) {
+    closeSearch();
     return;
   }
 
@@ -177,7 +145,7 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-/* --------------------------------------------------------------- copy code */
+/* ----------------------------------------------------------------- copy code */
 
 document.addEventListener('click', async (event) => {
   const button = event.target.closest('[data-copy]');
@@ -197,38 +165,3 @@ document.addEventListener('click', async (event) => {
     }, 1400);
   }
 });
-
-/* ------------------------------------------------------------- table of contents */
-
-const tocLinks = [...document.querySelectorAll('.toc a')];
-if (tocLinks.length) {
-  const byId = new Map(tocLinks.map((link) => [decodeURIComponent(link.hash.slice(1)), link]));
-  const headings = [...document.querySelectorAll('.prose h2[id], .prose h3[id]')];
-  let queued = false;
-
-  const updateToc = () => {
-    queued = false;
-    const offset = 130;
-    let current = headings[0];
-    for (const heading of headings) {
-      if (heading.getBoundingClientRect().top <= offset) current = heading;
-      else break;
-    }
-    tocLinks.forEach((link) => link.classList.remove('active'));
-    if (current) byId.get(current.id)?.classList.add('active');
-  };
-
-  window.addEventListener(
-    'scroll',
-    () => {
-      if (queued) return;
-      queued = true;
-      requestAnimationFrame(updateToc);
-    },
-    { passive: true },
-  );
-  updateToc();
-}
-
-/* Keep the active sidebar entry visible without moving the page. */
-document.querySelector('.nav-group a[aria-current="page"]')?.scrollIntoView({ block: 'center' });
