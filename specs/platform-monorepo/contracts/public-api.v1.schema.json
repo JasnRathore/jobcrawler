@@ -1,0 +1,472 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Public Jobs API v1",
+    "version": "1.0.0",
+    "description": "Public job search and catalog API. Authoritative OpenAPI 3.0.3 contract for anonymous catalog reads."
+  },
+  "security": [],
+  "servers": [
+    {
+      "url": "/v1",
+      "description": "Version 1 base path on the public API gateway"
+    }
+  ],
+  "paths": {
+    "/jobs": {
+      "get": {
+        "operationId": "searchJobs",
+        "summary": "Search jobs",
+        "description": "Search for jobs with various filters. Returns a paginated list of jobs.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Free-text search query (max 200 characters)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "description": "Location filter (max 120 characters)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "description": "Provider filter",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["ashbyhq", "greenhouse", "lever", "levereu", "workable"]
+            }
+          },
+          {
+            "name": "employment",
+            "in": "query",
+            "description": "Employment type filter (max 80 characters)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 80
+            }
+          },
+          {
+            "name": "workplace",
+            "in": "query",
+            "description": "Workplace type filter (max 80 characters)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 80
+            }
+          },
+          {
+            "name": "posted_after",
+            "in": "query",
+            "description": "Filter jobs posted after this date (UTC, YYYY-MM-DD)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "posted_before",
+            "in": "query",
+            "description": "Filter jobs posted before this date (UTC, YYYY-MM-DD)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "details",
+            "in": "query",
+            "description": "Include full job description. Must be 'true' or absent.",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "enum": [true]
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pagination cursor (opaque, base64url-encoded)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSearchPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid argument",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/{provider}/{company_slug}/{job_id}": {
+      "get": {
+        "operationId": "getJob",
+        "summary": "Get job by ID",
+        "description": "Get a single job by its provider, company slug, and job ID. Returns 404 if no retained record exists.",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Job board provider",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": ["ashbyhq", "greenhouse", "lever", "levereu", "workable"]
+            }
+          },
+          {
+            "name": "company_slug",
+            "in": "path",
+            "description": "Company slug",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Job ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Job found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Job not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid argument",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/providers": {
+      "get": {
+        "operationId": "listProviders",
+        "summary": "List providers",
+        "description": "Get a list of all supported providers with their available job counts.",
+        "responses": {
+          "200": {
+            "description": "List of providers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderListResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Job": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "provider", "company_slug", "job_id", "title", "company_name",
+          "location_name", "details_url", "apply_url", "first_published",
+          "employment_type", "workplace_type", "availability"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": ["ashbyhq", "greenhouse", "lever", "levereu", "workable"]
+          },
+          "company_slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "job_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "company_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "location_name": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "details_url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 4096
+          },
+          "apply_url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 4096
+          },
+          "first_published": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "employment_type": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "workplace_type": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "unavailable"]
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1048576
+          }
+        }
+      },
+      "JobSearchPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["jobs", "next_cursor", "request_id"],
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 2048
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{16,128}$"
+          }
+        }
+      },
+      "ProviderSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["provider", "available_job_count"],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": ["ashbyhq", "greenhouse", "lever", "levereu", "workable"]
+          },
+          "available_job_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ProviderListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["providers", "request_id"],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderSummary"
+            }
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{16,128}$"
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message", "request_id", "retryable"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "invalid_argument",
+              "not_found",
+              "unauthorized",
+              "forbidden",
+              "internal",
+              "unavailable",
+              "rate_limited"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{16,128}$"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "retry_after_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400
+          }
+        }
+      }
+    }
+  }
+}

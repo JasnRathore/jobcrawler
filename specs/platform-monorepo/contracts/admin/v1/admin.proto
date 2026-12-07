@@ -1,0 +1,1328 @@
+syntax = "proto3";
+
+package platform.admin.v1;
+
+option go_package = "github.com/JasnRathore/jobcrawler/packages/proto/admin/v1;adminv1";
+
+// RequestMeta carries authenticated actor context and request identification.
+// actor_id, actor_email, and permissions are populated by the admin Cloud Run
+// entrypoint from the validated Auth0 access token. Client-supplied values in
+// these fields are ignored. The client generates request_id only.
+message RequestMeta {
+  string protocol_version = 1;
+  string request_id = 2;
+  string actor_id = 3;
+  string actor_email = 4;
+  repeated string permissions = 5;
+  int64 sent_at_unix_ms = 6;
+}
+
+// Common response metadata returned by all admin RPCs.
+message ResponseMeta {
+  string request_id = 1;
+  int64 processed_at_unix_ms = 2;
+}
+
+// Shared error envelope returned by every admin RPC.
+message ErrorEnvelope {
+  ErrorCode code = 1;
+  string message = 2;
+  string request_id = 3;
+  bool retryable = 4;
+  int64 retry_after_unix_ms = 5;
+}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_OK = 1;
+  ERROR_CODE_INVALID_ARGUMENT = 2;
+  ERROR_CODE_NOT_FOUND = 3;
+  ERROR_CODE_UNAUTHENTICATED = 4;
+  ERROR_CODE_PERMISSION_DENIED = 5;
+  ERROR_CODE_FAILED_PRECONDITION = 6;
+  ERROR_CODE_ALREADY_EXISTS = 7;
+  ERROR_CODE_RESOURCE_EXHAUSTED = 8;
+  ERROR_CODE_ABORTED = 9;
+  ERROR_CODE_UNAVAILABLE = 10;
+  ERROR_CODE_INTERNAL = 11;
+}
+
+// Empty request for list operations without filters.
+message EmptyRequest {
+  RequestMeta meta = 1;
+}
+
+// Pagination for list operations.
+message PageRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+
+message PageResponse {
+  ResponseMeta meta = 1;
+  string next_page_token = 2;
+  int64 total_size = 3;
+}
+
+// ========================================================================
+// Campaign Management
+// ========================================================================
+
+message CandidateInterval { uint64 start = 1; uint64 end_exclusive = 2; }
+
+enum CampaignState {
+  CAMPAIGN_STATE_UNSPECIFIED = 0;
+  CAMPAIGN_STATE_DRAFT = 1;
+  CAMPAIGN_STATE_ACTIVE = 2;
+  CAMPAIGN_STATE_PAUSED = 3;
+  CAMPAIGN_STATE_STOPPING = 4;
+  CAMPAIGN_STATE_STOPPED = 5;
+  CAMPAIGN_STATE_CANCELLED = 6;
+  CAMPAIGN_STATE_ARCHIVED = 7;
+}
+
+enum CampaignKind {
+  CAMPAIGN_KIND_UNSPECIFIED = 0;
+  CAMPAIGN_KIND_REFRESH = 1;
+  CAMPAIGN_KIND_RANGE = 2;
+}
+
+message CampaignSpec {
+  string name = 1;
+  CampaignKind kind = 2;
+  string provider = 3;
+  string company_slug = 4;
+  // For RANGE kind: the initial half-open range [start, end_exclusive).
+  // The scheduler later splits it into durable range_intervals records.
+  CandidateInterval range = 5;
+  string policy_version = 6;
+  string workload_digest = 7;
+  int64 started_at_unix_ms = 8;
+  int64 expires_at_unix_ms = 9;
+  repeated string egress_allowlist = 10;
+  uint64 max_payload_bytes = 11;
+  string budget_policy_version = 12;
+  string stop_policy = 13;
+  uint64 request_budget = 14;
+  // Lifecycle state is server-owned and appears only on Campaign, never here.
+}
+
+message Campaign {
+  string campaign_id = 1;
+  CampaignSpec spec = 2;
+  CampaignState state = 3;
+  int64 created_at_unix_ms = 4;
+  int64 updated_at_unix_ms = 5;
+  string created_by = 6;
+}
+
+message CreateCampaignRequest {
+  RequestMeta meta = 1;
+  CampaignSpec spec = 2;
+}
+
+message CreateCampaignResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Campaign campaign = 3;
+}
+
+message GetCampaignRequest {
+  RequestMeta meta = 1;
+  string campaign_id = 2;
+}
+
+message GetCampaignResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Campaign campaign = 3;
+}
+
+message ListCampaignsRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  CampaignState state_filter = 4;
+  string provider_filter = 5;
+}
+
+message ListCampaignsResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated Campaign campaigns = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+message UpdateCampaignRequest {
+  RequestMeta meta = 1;
+  string campaign_id = 2;
+  CampaignSpec spec = 3;
+  // Field mask for partial updates; if empty, full replacement.
+  repeated string update_mask = 4;
+}
+
+message UpdateCampaignResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Campaign campaign = 3;
+}
+
+message PauseCampaignRequest {
+  RequestMeta meta = 1;
+  string campaign_id = 2;
+}
+
+message PauseCampaignResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Campaign campaign = 3;
+}
+
+message ResumeCampaignRequest {
+  RequestMeta meta = 1;
+  string campaign_id = 2;
+}
+
+message ResumeCampaignResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Campaign campaign = 3;
+}
+
+message DeleteCampaignRequest {
+  RequestMeta meta = 1;
+  string campaign_id = 2;
+}
+
+message DeleteCampaignResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+}
+
+message ActivateCampaignRequest {
+  RequestMeta meta = 1;
+  string campaign_id = 2;
+}
+
+message ActivateCampaignResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Campaign campaign = 3;
+}
+
+message StopCampaignRequest {
+  RequestMeta meta = 1;
+  string campaign_id = 2;
+  string reason = 3;
+}
+
+message StopCampaignResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Campaign campaign = 3;
+}
+
+message ArchiveCampaignRequest {
+  RequestMeta meta = 1;
+  string campaign_id = 2;
+}
+
+message ArchiveCampaignResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+}
+
+// ========================================================================
+// Provider Policy Management
+// ========================================================================
+
+message ProviderPolicyDocument {
+  string provider = 1;
+  repeated string approved_base_endpoints = 2;
+  repeated string allowed_request_methods = 3;
+  string authorized_use_reference = 4;
+  int64 terms_reviewed_at_unix_ms = 5;
+  string terms_reviewed_by = 6;
+  string global_budget_policy_version = 7;
+  string request_header_policy_version = 8;
+  uint64 response_size_limit = 9;
+  repeated string access_control_signals = 10;
+  repeated string rate_limit_signals = 11;
+  string approved_proxy_source_policy_version = 12;
+}
+
+message ProviderPolicy {
+  string policy_id = 1;
+  string version = 2;
+  ProviderPolicyDocument document = 3;
+  bytes signature = 4;
+  string signature_key_version = 5;
+  int64 created_at_unix_ms = 6;
+  int64 expires_at_unix_ms = 7;
+  string created_by = 8;
+  bool is_active = 9;
+}
+
+message CreateProviderPolicyRequest {
+  RequestMeta meta = 1;
+  string version = 2;
+  ProviderPolicyDocument document = 3;
+  int64 expires_at_unix_ms = 4;
+  // The control plane validates, canonicalizes, and signs document. Callers do
+  // not provide signatures or signing keys.
+}
+
+message CreateProviderPolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  ProviderPolicy policy = 3;
+}
+
+message GetProviderPolicyRequest {
+  RequestMeta meta = 1;
+  string policy_id = 2;
+}
+
+message GetProviderPolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  ProviderPolicy policy = 3;
+}
+
+message ListProviderPoliciesRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  string provider_filter = 4;
+  bool active_only = 5;
+}
+
+message ListProviderPoliciesResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated ProviderPolicy policies = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+// ========================================================================
+// Provider Budget Policy Management
+// ========================================================================
+
+message ProviderBudgetPolicy {
+  string policy_id = 1;
+  string provider = 2;
+  string version = 3;
+  int64 permit_window_ms = 4;
+  int64 max_permits_per_window = 5;
+  int64 route_cooldown_floor_ms = 6;
+  int64 route_cooldown_cap_ms = 7;
+  int64 provider_cooldown_threshold = 8;
+  int64 provider_cooldown_ms = 9;
+  int64 job_unavailable_miss_threshold = 10;
+  bool is_active = 11;
+  int64 approved_at_unix_ms = 12;
+  string approved_by = 13;
+}
+
+message CreateProviderBudgetPolicyRequest {
+  RequestMeta meta = 1;
+  string provider = 2;
+  int64 permit_window_ms = 3;
+  int64 max_permits_per_window = 4;
+  int64 route_cooldown_floor_ms = 5;
+  int64 route_cooldown_cap_ms = 6;
+  int64 provider_cooldown_threshold = 7;
+  int64 provider_cooldown_ms = 8;
+  int64 job_unavailable_miss_threshold = 9;
+}
+
+message CreateProviderBudgetPolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  ProviderBudgetPolicy policy = 3;
+}
+
+message GetProviderBudgetPolicyRequest {
+  RequestMeta meta = 1;
+  string policy_id = 2;
+}
+
+message GetProviderBudgetPolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  ProviderBudgetPolicy policy = 3;
+}
+
+message ListProviderBudgetPoliciesRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  string provider_filter = 4;
+  bool active_only = 5;
+}
+
+message ListProviderBudgetPoliciesResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated ProviderBudgetPolicy policies = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+message UpdateProviderBudgetPolicyRequest {
+  RequestMeta meta = 1;
+  string policy_id = 2;
+  // Creates a new immutable version based on policy_id; the old row is unchanged.
+  int64 permit_window_ms = 3;
+  int64 max_permits_per_window = 4;
+  int64 route_cooldown_floor_ms = 5;
+  int64 route_cooldown_cap_ms = 6;
+  int64 provider_cooldown_threshold = 7;
+  int64 provider_cooldown_ms = 8;
+  int64 job_unavailable_miss_threshold = 9;
+  bool is_active = 10;
+}
+
+message UpdateProviderBudgetPolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  ProviderBudgetPolicy policy = 3;
+}
+
+message ActivateProviderBudgetPolicyRequest {
+  RequestMeta meta = 1;
+  string policy_id = 2;
+}
+
+message ActivateProviderBudgetPolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  ProviderBudgetPolicy policy = 3;
+}
+
+message UpdateProviderPolicyRequest {
+  RequestMeta meta = 1;
+  string policy_id = 2;
+  // Creates a new immutable policy version. is_active and expires_at apply to
+  // the new version; the prior version remains immutable.
+  int64 expires_at_unix_ms = 3;
+  bool is_active = 4;
+}
+
+message UpdateProviderPolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  ProviderPolicy policy = 3;
+}
+
+message ProxySourcePolicyDocument {
+  repeated string approved_source_urls = 1;
+  int64 refresh_interval_ms = 2;
+  int64 maximum_source_age_ms = 3;
+}
+
+message ProxySourcePolicy {
+  string policy_id = 1;
+  string version = 2;
+  ProxySourcePolicyDocument document = 3;
+  bytes signature = 4;
+  string signature_key_version = 5;
+  bool is_active = 6;
+  int64 approved_at_unix_ms = 7;
+  string approved_by = 8;
+}
+
+message CreateProxySourcePolicyRequest {
+  RequestMeta meta = 1;
+  string version = 2;
+  ProxySourcePolicyDocument document = 3;
+}
+
+message CreateProxySourcePolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  ProxySourcePolicy policy = 3;
+}
+
+message ListProxySourcePoliciesRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  bool active_only = 4;
+}
+
+message ListProxySourcePoliciesResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated ProxySourcePolicy policies = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+message ActivateProxySourcePolicyRequest {
+  RequestMeta meta = 1;
+  string policy_id = 2;
+}
+
+message ActivateProxySourcePolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  ProxySourcePolicy policy = 3;
+}
+
+// ========================================================================
+// Runner Policy Management
+// ========================================================================
+
+message RunnerPolicyDocument {
+  int32 max_cpu_percent = 1;
+  uint64 max_memory_bytes = 2;
+  uint64 max_disk_bytes = 3;
+  uint64 max_network_bytes_per_day = 4;
+  int32 max_concurrent_workloads = 5;
+  int64 heartbeat_interval_ms = 6;
+  int64 poll_deadline_ms = 7;
+  int64 certificate_lifetime_ms = 8;
+  int64 lease_offer_lifetime_ms = 9;
+  int64 lease_lifetime_ms = 10;
+  uint64 max_payload_bytes = 11;
+  string device_protocol_floor = 12;
+  int32 enrollment_rate_limit_per_issuer = 13;
+  int64 enrollment_rate_limit_window_ms = 14;
+  int32 invalid_report_quarantine_threshold = 15;
+  int64 invalid_report_window_ms = 16;
+}
+
+message RunnerPolicy {
+  string policy_id = 1;
+  string version = 2;
+  RunnerPolicyDocument document = 3;
+  bytes signature = 4;
+  string signature_key_version = 5;
+  int64 created_at_unix_ms = 6;
+  int64 expires_at_unix_ms = 7;
+  string created_by = 8;
+  bool is_active = 9;
+}
+
+message CreateRunnerPolicyRequest {
+  RequestMeta meta = 1;
+  string version = 2;
+  RunnerPolicyDocument document = 3;
+  int64 expires_at_unix_ms = 4;
+  // The control plane validates, canonicalizes, and signs document.
+}
+
+message CreateRunnerPolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  RunnerPolicy policy = 3;
+}
+
+message GetRunnerPolicyRequest {
+  RequestMeta meta = 1;
+  string policy_id = 2;
+}
+
+message GetRunnerPolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  RunnerPolicy policy = 3;
+}
+
+message ListRunnerPoliciesRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  bool active_only = 4;
+}
+
+message ListRunnerPoliciesResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated RunnerPolicy policies = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+message UpdateRunnerPolicyRequest {
+  RequestMeta meta = 1;
+  string policy_id = 2;
+  // Creates a new immutable policy version. is_active and expires_at apply to
+  // the new version; the prior version remains immutable.
+  int64 expires_at_unix_ms = 3;
+  bool is_active = 4;
+}
+
+message UpdateRunnerPolicyResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  RunnerPolicy policy = 3;
+}
+
+// ========================================================================
+// Device Management
+// ========================================================================
+
+enum DeviceState {
+  DEVICE_STATE_UNSPECIFIED = 0;
+  DEVICE_STATE_PENDING = 1;
+  DEVICE_STATE_ACTIVE = 2;
+  DEVICE_STATE_OFFLINE = 3;
+  DEVICE_STATE_DISABLED = 4;
+  DEVICE_STATE_QUARANTINED = 5;
+  DEVICE_STATE_BLOCKED = 6;
+  DEVICE_STATE_RETIRED = 7;
+}
+
+enum DeviceAction {
+  DEVICE_ACTION_UNSPECIFIED = 0;
+  DEVICE_ACTION_BLOCK = 1;
+  DEVICE_ACTION_UNBLOCK = 2;
+  DEVICE_ACTION_QUARANTINE = 3;
+  DEVICE_ACTION_RELEASE = 4;
+  DEVICE_ACTION_RETIRE = 5;
+}
+
+enum DeviceTrust {
+  DEVICE_TRUST_UNSPECIFIED = 0;
+  DEVICE_TRUST_UNEVALUATED = 1;
+  DEVICE_TRUST_TRUSTED = 2;
+  DEVICE_TRUST_UNTRUSTED = 3;
+}
+
+message Device {
+  string device_id = 1;
+  string device_name = 2;
+  string certificate_sha256 = 3;
+  int64 certificate_expires_at_unix_ms = 4;
+  DeviceState state = 5;
+  DeviceTrust trust = 6;
+  string protocol_version = 7;
+  string runner_version = 8;
+  string policy_version = 9;
+  int64 last_heartbeat_unix_ms = 10;
+  int64 enrolled_at_unix_ms = 11;
+  string enrolled_by = 12;
+  string quarantine_reason = 13;
+  int64 quarantined_at_unix_ms = 14;
+  string blocked_reason = 15;
+  int64 blocked_at_unix_ms = 16;
+  DeviceState blocked_from_state = 17;
+}
+
+message ListDevicesRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  DeviceState state_filter = 4;
+}
+
+message ListDevicesResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated Device devices = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+message GetDeviceRequest {
+  RequestMeta meta = 1;
+  string device_id = 2;
+}
+
+message GetDeviceResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Device device = 3;
+}
+
+message DeviceActionRequest {
+  RequestMeta meta = 1;
+  string device_id = 2;
+  DeviceAction action = 3;
+  string reason = 4;
+}
+
+message DeviceActionResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Device device = 3;
+}
+
+// ========================================================================
+// Budget Ledger Queries
+// ========================================================================
+
+message BudgetLedgerEntry {
+  string entry_id = 1;
+  string provider = 2;
+  int64 epoch_start_unix_ms = 3;
+  int64 epoch_end_unix_ms = 4;
+  int64 budget_limit = 5;
+  int64 budget_consumed = 6;
+  int64 budget_remaining = 7;
+  int64 created_at_unix_ms = 8;
+  int64 updated_at_unix_ms = 9;
+}
+
+message ListBudgetLedgerRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  string provider_filter = 4;
+  int64 epoch_start_unix_ms_filter = 5;
+}
+
+message ListBudgetLedgerResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated BudgetLedgerEntry entries = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+message GetBudgetLedgerRequest {
+  RequestMeta meta = 1;
+  string entry_id = 2;
+}
+
+message GetBudgetLedgerResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  BudgetLedgerEntry entry = 3;
+}
+
+// ========================================================================
+// Backup/Restore Operations
+// ========================================================================
+
+enum BackupState {
+  BACKUP_STATE_UNSPECIFIED = 0;
+  BACKUP_STATE_PENDING = 1;
+  BACKUP_STATE_RUNNING = 2;
+  BACKUP_STATE_COMPLETED = 3;
+  BACKUP_STATE_FAILED = 4;
+}
+
+enum BackupKind {
+  BACKUP_KIND_UNSPECIFIED = 0;
+  BACKUP_KIND_FULL = 1;
+  BACKUP_KIND_INCREMENTAL = 2;
+}
+
+enum DatabasePlane {
+  DATABASE_PLANE_UNSPECIFIED = 0;
+  DATABASE_PLANE_CONTROL = 1;
+  DATABASE_PLANE_JOBS = 2;
+}
+
+message Backup {
+  string backup_id = 1;
+  BackupKind kind = 2;
+  DatabasePlane plane = 3;
+  BackupState state = 4;
+  int64 started_at_unix_ms = 5;
+  int64 completed_at_unix_ms = 6;
+  int64 database_size_bytes = 7;
+  int64 backup_size_bytes = 8;
+  string r2_object_key = 9;
+  string r2_object_version = 10;
+  string manifest_sha256 = 11;
+  string error_message = 12;
+  string initiated_by = 13;
+}
+
+message BackupRequest {
+  RequestMeta meta = 1;
+  BackupKind kind = 2;
+  DatabasePlane plane = 3;
+}
+
+message BackupResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Backup backup = 3;
+}
+
+message GetBackupRequest {
+  RequestMeta meta = 1;
+  string backup_id = 2;
+}
+
+message GetBackupResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Backup backup = 3;
+}
+
+message ListBackupsRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  BackupState state_filter = 4;
+  DatabasePlane plane_filter = 5;
+}
+
+message ListBackupsResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated Backup backups = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+enum RestoreStage {
+  RESTORE_STAGE_UNSPECIFIED = 0;
+  RESTORE_STAGE_VALIDATING = 1;
+  RESTORE_STAGE_AWAITING_APPROVAL = 2;
+  RESTORE_STAGE_SWITCHING = 3;
+  RESTORE_STAGE_REPLAYING_OUTBOX = 4;
+  RESTORE_STAGE_HEALTH_CHECK = 5;
+  RESTORE_STAGE_COMPLETED = 6;
+  RESTORE_STAGE_FAILED = 7;
+  RESTORE_STAGE_ROLLED_BACK = 8;
+}
+
+message RestoreRequest {
+  RequestMeta meta = 1;
+  string control_backup_id = 2;
+  string jobs_backup_id = 3;
+  // Validation only. Restore never switches production connections.
+  bool dry_run = 4;
+}
+
+message RestoreResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  string restore_id = 3;
+  RestoreStage stage = 4;
+  int64 started_at_unix_ms = 5;
+  int64 estimated_completion_unix_ms = 6;
+}
+
+message ApproveRestoreRequest {
+  RequestMeta meta = 1;
+  string restore_id = 2;
+}
+
+message ApproveRestoreResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  RestoreStage stage = 3;
+}
+
+message CutoverRestoreRequest {
+  RequestMeta meta = 1;
+  string restore_id = 2;
+}
+
+message CutoverRestoreResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  RestoreStage stage = 3;
+}
+
+message RecordRecoveryDrillRequest {
+  RequestMeta meta = 1;
+  string restore_id = 2;
+  int64 started_at_unix_ms = 3;
+  int64 completed_at_unix_ms = 4;
+  int64 recovered_timestamp_unix_ms = 5;
+  bool passed = 6;
+  string evidence_uri = 7;
+}
+
+message RecordRecoveryDrillResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+}
+
+message GetRestoreStatusRequest {
+  RequestMeta meta = 1;
+  string restore_id = 2;
+}
+
+message GetRestoreStatusResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  string restore_id = 3;
+  RestoreStage stage = 4;
+  BackupState control_validation = 5;
+  BackupState jobs_validation = 6;
+  int64 outbox_pending_count = 7;
+  bool health_check_passed = 8;
+  int64 started_at_unix_ms = 9;
+  int64 completed_at_unix_ms = 10;
+  string error_message = 11;
+}
+
+// ========================================================================
+// Metrics and Telemetry Queries
+// ========================================================================
+
+enum MetricGranularity {
+  METRIC_GRANULARITY_UNSPECIFIED = 0;
+  METRIC_GRANULARITY_MINUTE = 1;
+  METRIC_GRANULARITY_HOUR = 2;
+  METRIC_GRANULARITY_DAY = 3;
+}
+
+message TelemetryQuery {
+  RequestMeta meta = 1;
+  string metric_name = 2;
+  int64 start_unix_ms = 3;
+  int64 end_unix_ms = 4;
+  MetricGranularity granularity = 5;
+  map<string, string> filters = 6;
+}
+
+message TelemetryPoint {
+  int64 timestamp_unix_ms = 1;
+  double value = 2;
+  map<string, string> labels = 3;
+}
+
+message TelemetrySeries {
+  string metric_name = 1;
+  repeated TelemetryPoint points = 2;
+  MetricGranularity granularity = 3;
+}
+
+message TelemetryQueryResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated TelemetrySeries series = 3;
+}
+
+message AggregateTelemetryRequest {
+  RequestMeta meta = 1;
+  repeated string metric_names = 2;
+  int64 start_unix_ms = 3;
+  int64 end_unix_ms = 4;
+  MetricGranularity granularity = 5;
+}
+
+message AggregateTelemetryResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  map<string, TelemetrySeries> series = 3;
+}
+
+// ========================================================================
+// Services
+// ========================================================================
+
+service CampaignService {
+  rpc CreateCampaign(CreateCampaignRequest) returns (CreateCampaignResponse);
+  rpc GetCampaign(GetCampaignRequest) returns (GetCampaignResponse);
+  rpc ListCampaigns(ListCampaignsRequest) returns (ListCampaignsResponse);
+  rpc UpdateCampaign(UpdateCampaignRequest) returns (UpdateCampaignResponse);
+  rpc PauseCampaign(PauseCampaignRequest) returns (PauseCampaignResponse);
+  rpc ResumeCampaign(ResumeCampaignRequest) returns (ResumeCampaignResponse);
+  rpc ActivateCampaign(ActivateCampaignRequest) returns (ActivateCampaignResponse);
+  rpc StopCampaign(StopCampaignRequest) returns (StopCampaignResponse);
+  rpc ArchiveCampaign(ArchiveCampaignRequest) returns (ArchiveCampaignResponse);
+  rpc DeleteCampaign(DeleteCampaignRequest) returns (DeleteCampaignResponse);
+}
+
+service ProviderPolicyService {
+  rpc CreateProviderPolicy(CreateProviderPolicyRequest) returns (CreateProviderPolicyResponse);
+  rpc GetProviderPolicy(GetProviderPolicyRequest) returns (GetProviderPolicyResponse);
+  rpc ListProviderPolicies(ListProviderPoliciesRequest) returns (ListProviderPoliciesResponse);
+  rpc UpdateProviderPolicy(UpdateProviderPolicyRequest) returns (UpdateProviderPolicyResponse);
+  rpc CreateProxySourcePolicy(CreateProxySourcePolicyRequest) returns (CreateProxySourcePolicyResponse);
+  rpc ListProxySourcePolicies(ListProxySourcePoliciesRequest) returns (ListProxySourcePoliciesResponse);
+  rpc ActivateProxySourcePolicy(ActivateProxySourcePolicyRequest) returns (ActivateProxySourcePolicyResponse);
+}
+
+service ProviderBudgetPolicyService {
+  rpc CreateProviderBudgetPolicy(CreateProviderBudgetPolicyRequest) returns (CreateProviderBudgetPolicyResponse);
+  rpc GetProviderBudgetPolicy(GetProviderBudgetPolicyRequest) returns (GetProviderBudgetPolicyResponse);
+  rpc ListProviderBudgetPolicies(ListProviderBudgetPoliciesRequest) returns (ListProviderBudgetPoliciesResponse);
+  rpc UpdateProviderBudgetPolicy(UpdateProviderBudgetPolicyRequest) returns (UpdateProviderBudgetPolicyResponse);
+  rpc ActivateProviderBudgetPolicy(ActivateProviderBudgetPolicyRequest) returns (ActivateProviderBudgetPolicyResponse);
+}
+
+service RunnerPolicyService {
+  rpc CreateRunnerPolicy(CreateRunnerPolicyRequest) returns (CreateRunnerPolicyResponse);
+  rpc GetRunnerPolicy(GetRunnerPolicyRequest) returns (GetRunnerPolicyResponse);
+  rpc ListRunnerPolicies(ListRunnerPoliciesRequest) returns (ListRunnerPoliciesResponse);
+  rpc UpdateRunnerPolicy(UpdateRunnerPolicyRequest) returns (UpdateRunnerPolicyResponse);
+}
+
+service DeviceService {
+  rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
+  rpc GetDevice(GetDeviceRequest) returns (GetDeviceResponse);
+  rpc DeviceAction(DeviceActionRequest) returns (DeviceActionResponse);
+}
+
+service BudgetService {
+  rpc ListBudgetLedger(ListBudgetLedgerRequest) returns (ListBudgetLedgerResponse);
+  rpc GetBudgetLedger(GetBudgetLedgerRequest) returns (GetBudgetLedgerResponse);
+}
+
+service BackupService {
+  rpc CreateBackup(BackupRequest) returns (BackupResponse);
+  rpc GetBackup(GetBackupRequest) returns (GetBackupResponse);
+  rpc ListBackups(ListBackupsRequest) returns (ListBackupsResponse);
+  // Restore validates both backups without changing production.
+  rpc Restore(RestoreRequest) returns (RestoreResponse);
+  rpc ApproveRestore(ApproveRestoreRequest) returns (ApproveRestoreResponse);
+  // CutoverRestore switches both planes, drains outbox, and runs health checks.
+  rpc CutoverRestore(CutoverRestoreRequest) returns (CutoverRestoreResponse);
+  rpc GetRestoreStatus(GetRestoreStatusRequest) returns (GetRestoreStatusResponse);
+  rpc RecordRecoveryDrill(RecordRecoveryDrillRequest) returns (RecordRecoveryDrillResponse);
+}
+
+service TelemetryService {
+  rpc QueryTelemetry(TelemetryQuery) returns (TelemetryQueryResponse);
+  rpc AggregateTelemetry(AggregateTelemetryRequest) returns (AggregateTelemetryResponse);
+}
+
+// ========================================================================
+// Admin and Grant Management
+// ========================================================================
+
+message Admin {
+  string admin_id = 1;
+  string oidc_subject = 2;
+  string state = 3;
+  int64 created_at_unix_ms = 4;
+}
+
+message PermissionGrant {
+  string admin_id = 1;
+  string permission = 2;
+  int64 granted_at_unix_ms = 3;
+  string granted_by = 4;
+}
+
+message CreateAdminRequest {
+  RequestMeta meta = 1;
+  string oidc_subject = 2;
+}
+
+message CreateAdminResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Admin admin = 3;
+}
+
+message GrantPermissionRequest {
+  RequestMeta meta = 1;
+  string admin_id = 2;
+  string permission = 3;
+}
+
+message GrantPermissionResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  PermissionGrant grant = 3;
+}
+
+message RevokePermissionRequest {
+  RequestMeta meta = 1;
+  string admin_id = 2;
+  string permission = 3;
+}
+
+message RevokePermissionResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+}
+
+message ListAdminsRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListAdminsResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated Admin admins = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+message DisableAdminRequest {
+  RequestMeta meta = 1;
+  string admin_id = 2;
+}
+
+message DisableAdminResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Admin admin = 3;
+}
+
+service AdminService {
+  rpc CreateAdmin(CreateAdminRequest) returns (CreateAdminResponse);
+  rpc ListAdmins(ListAdminsRequest) returns (ListAdminsResponse);
+  rpc GrantPermission(GrantPermissionRequest) returns (GrantPermissionResponse);
+  rpc RevokePermission(RevokePermissionRequest) returns (RevokePermissionResponse);
+  rpc DisableAdmin(DisableAdminRequest) returns (DisableAdminResponse);
+}
+
+// ========================================================================
+// Release Management
+// ========================================================================
+
+enum ReleaseState {
+  RELEASE_STATE_UNSPECIFIED = 0;
+  RELEASE_STATE_STAGED = 1;
+  RELEASE_STATE_CANARY = 2;
+  RELEASE_STATE_PROMOTED = 3;
+  RELEASE_STATE_HALTED = 4;
+  RELEASE_STATE_ROLLED_BACK = 5;
+  RELEASE_STATE_SUPERSEDED = 6;
+}
+
+message Release {
+  string version = 1;
+  string installer_digest = 2;
+  string workload_digest = 3;
+  string protocol_floor = 4;
+  string protocol_ceiling = 5;
+  int64 control_migration_min_version = 6;
+  int64 control_migration_max_version = 7;
+  int64 jobs_migration_min_version = 8;
+  int64 jobs_migration_max_version = 9;
+  string ring = 10;
+  ReleaseState state = 11;
+  string health_evidence = 12;
+  int64 created_at_unix_ms = 13;
+  string created_by = 14;
+}
+
+message ApproveReleaseRequest {
+  RequestMeta meta = 1;
+  string version = 2;
+}
+
+message ApproveReleaseResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Release release = 3;
+}
+
+message PromoteReleaseRequest {
+  RequestMeta meta = 1;
+  string version = 2;
+}
+
+message PromoteReleaseResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Release release = 3;
+}
+
+message RollbackReleaseRequest {
+  RequestMeta meta = 1;
+  string version = 2;
+  string reason = 3;
+}
+
+message RollbackReleaseResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+}
+
+message StartCanaryReleaseRequest {
+  RequestMeta meta = 1;
+  string version = 2;
+  int32 canary_percent = 3;
+}
+
+message StartCanaryReleaseResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Release release = 3;
+}
+
+message PauseReleaseRequest {
+  RequestMeta meta = 1;
+  string version = 2;
+  // Suspends new canary admissions without changing the lifecycle state.
+}
+
+message PauseReleaseResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Release release = 3;
+}
+
+message HaltReleaseRequest {
+  RequestMeta meta = 1;
+  string version = 2;
+  string reason = 3;
+}
+
+message HaltReleaseResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Release release = 3;
+}
+
+message ListReleasesRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  ReleaseState state_filter = 4;
+}
+
+message ListReleasesResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated Release releases = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+service ReleaseService {
+  rpc ApproveRelease(ApproveReleaseRequest) returns (ApproveReleaseResponse);
+  rpc PromoteRelease(PromoteReleaseRequest) returns (PromoteReleaseResponse);
+  rpc StartCanaryRelease(StartCanaryReleaseRequest) returns (StartCanaryReleaseResponse);
+  rpc PauseRelease(PauseReleaseRequest) returns (PauseReleaseResponse);
+  rpc HaltRelease(HaltReleaseRequest) returns (HaltReleaseResponse);
+  rpc RollbackRelease(RollbackReleaseRequest) returns (RollbackReleaseResponse);
+  rpc ListReleases(ListReleasesRequest) returns (ListReleasesResponse);
+}
+
+// ========================================================================
+// Provider State Management
+// ========================================================================
+
+enum ProviderState {
+  PROVIDER_STATE_UNSPECIFIED = 0;
+  PROVIDER_STATE_READY = 1;
+  PROVIDER_STATE_COOLING = 2;
+  PROVIDER_STATE_STOPPED = 3;
+}
+
+message Provider {
+  string provider = 1;
+  ProviderState state = 2;
+  int64 cooldown_until_unix_ms = 3;
+  string stop_reason = 4;
+  int64 updated_at_unix_ms = 5;
+}
+
+message ResumeProviderRequest {
+  RequestMeta meta = 1;
+  string provider = 2;
+}
+
+message ResumeProviderResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Provider provider = 3;
+}
+
+message StopProviderRequest {
+  RequestMeta meta = 1;
+  string provider = 2;
+  string reason = 3;
+}
+
+message StopProviderResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  Provider provider = 3;
+}
+
+message ListProvidersRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  ProviderState state_filter = 4;
+}
+
+message ListProvidersResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated Provider providers = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+service ProviderStateService {
+  rpc ResumeProvider(ResumeProviderRequest) returns (ResumeProviderResponse);
+  rpc StopProvider(StopProviderRequest) returns (StopProviderResponse);
+  rpc ListProviders(ListProvidersRequest) returns (ListProvidersResponse);
+}
+
+// ========================================================================
+// Audit Log
+// ========================================================================
+
+message ListAuditEventsRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  string actor_filter = 4;
+  string action_filter = 5;
+  int64 start_unix_ms = 6;
+  int64 end_unix_ms = 7;
+}
+
+message ListAuditEventsResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated AuditEvent events = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+message AuditEvent {
+  int64 sequence = 1;
+  string previous_hash = 2;
+  string payload_hash = 3;
+  string actor = 4;
+  string action = 5;
+  string target = 6;
+  string outcome = 7;
+  int64 timestamp_unix_ms = 8;
+}
+
+message AuditCheckpoint {
+  int64 sequence = 1;
+  string hash = 2;
+  string signature = 3;
+  int64 checkpointed_at_unix_ms = 4;
+}
+
+message ListAuditCheckpointsRequest {
+  RequestMeta meta = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListAuditCheckpointsResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  repeated AuditCheckpoint checkpoints = 3;
+  string next_page_token = 4;
+  int64 total_size = 5;
+}
+
+message VerifyCheckpointRequest {
+  RequestMeta meta = 1;
+  int64 sequence = 2;
+}
+
+message VerifyCheckpointResponse {
+  ErrorEnvelope error = 1;
+  ResponseMeta meta = 2;
+  bool valid = 3;
+}
+
+service AuditService {
+  rpc ListAuditEvents(ListAuditEventsRequest) returns (ListAuditEventsResponse);
+  rpc ListAuditCheckpoints(ListAuditCheckpointsRequest) returns (ListAuditCheckpointsResponse);
+  rpc VerifyCheckpoint(VerifyCheckpointRequest) returns (VerifyCheckpointResponse);
+}
