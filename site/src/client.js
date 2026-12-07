@@ -176,3 +176,101 @@ document.addEventListener('click', async (event) => {
     setTimeout(reset, 1600);
   }
 });
+
+/* --------------------------------------------------------------- diagrams */
+
+const DIAGRAM_THEME = {
+  background: '#ffffff',
+  fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  fontSize: '13px',
+  useGradient: false,
+  dropShadow: 'none',
+  primaryColor: '#f4f4f5',
+  primaryTextColor: '#171717',
+  primaryBorderColor: '#d4d4d8',
+  secondaryColor: '#fafafa',
+  secondaryTextColor: '#171717',
+  secondaryBorderColor: '#e4e4e7',
+  tertiaryColor: '#ffffff',
+  tertiaryTextColor: '#171717',
+  tertiaryBorderColor: '#e4e4e7',
+  mainBkg: '#f4f4f5',
+  nodeBorder: '#d4d4d8',
+  nodeTextColor: '#171717',
+  lineColor: '#a1a1aa',
+  textColor: '#171717',
+  edgeLabelBackground: '#ffffff',
+  clusterBkg: '#fafafa',
+  clusterBorder: '#e4e4e7',
+  titleColor: '#171717',
+  actorBkg: '#f4f4f5',
+  actorBorder: '#d4d4d8',
+  actorTextColor: '#171717',
+  actorLineColor: '#d4d4d8',
+  signalColor: '#71717a',
+  signalTextColor: '#171717',
+  labelBoxBkgColor: '#f4f4f5',
+  labelBoxBorderColor: '#d4d4d8',
+  labelTextColor: '#171717',
+  loopTextColor: '#52525b',
+  noteBkgColor: '#fafafa',
+  noteBorderColor: '#e4e4e7',
+  noteTextColor: '#52525b',
+  activationBkgColor: '#e4e4e7',
+  activationBorderColor: '#a1a1aa',
+  sequenceNumberColor: '#ffffff',
+};
+
+function showDiagramSource(figure, source) {
+  const node = figure.querySelector('.mermaid');
+  if (!node) return;
+  const pre = document.createElement('pre');
+  pre.className = 'diagram-source';
+  pre.textContent = source ?? node.textContent;
+  node.replaceChildren(pre);
+  figure.classList.add('is-error');
+}
+
+async function renderDiagrams() {
+  const figures = [...document.querySelectorAll('.diagram')];
+  if (!figures.length) return;
+
+  if (!window.mermaid) {
+    figures.forEach((figure) => showDiagramSource(figure));
+    return;
+  }
+
+  const mermaid = window.mermaid;
+  mermaid.initialize({
+    startOnLoad: false,
+    suppressErrorRendering: true,
+    theme: 'base',
+    themeVariables: DIAGRAM_THEME,
+    fontSize: 13,
+    flowchart: { useMaxWidth: false, htmlLabels: true, curve: 'basis', padding: 10, nodeSpacing: 30, rankSpacing: 44 },
+    sequence: { useMaxWidth: false, diagramMarginX: 12, diagramMarginY: 12, actorMargin: 42, boxMargin: 8 },
+    state: { useMaxWidth: false },
+  });
+
+  try {
+    await document.fonts.ready;
+  } catch {
+    /* render with the fallback font */
+  }
+
+  for (const figure of figures) {
+    const node = figure.querySelector('.mermaid');
+    if (!node) continue;
+    const source = node.textContent;
+    try {
+      await mermaid.run({ nodes: [node] });
+      figure.classList.add('is-rendered');
+    } catch (error) {
+      showDiagramSource(figure, source);
+      console.error('Could not render diagram', error);
+    }
+  }
+}
+
+renderDiagrams();
+

@@ -9,10 +9,12 @@ Every build produces:
 - a single-column index on the home page, grouped by collection
 - previous/next navigation and backlinks on each document page
 - client-side search over titles, headings, and body text
+- rendered Mermaid diagrams on pages that contain a `mermaid` code fence
 - copied contracts and model artifacts so document links resolve
 
 There is no runtime service. The output is plain HTML, CSS, JavaScript, JSON,
-and one self-hosted variable font.
+and one self-hosted variable font. Diagram pages also load a self-hosted Mermaid
+bundle; pages without diagrams never download it.
 
 ## Local development
 
@@ -66,13 +68,21 @@ The platform collection is ordered by the numbered list in
 `README.md`, `PRODUCT.md`, `SPEC.md`, `TECH.md`, `DESIGN.md`,
 `CURRENT_STATE.md`, `RESEARCH.md`, then alphabetical order.
 
+## Diagrams
+
+Wrap Mermaid source in a code fence tagged `mermaid`. The build converts it to
+a diagram container and the client renders it after the page loads, using the
+site's type and gray palette. Diagrams break out to 860px on desktop and scroll
+horizontally on narrow screens. If rendering fails, the original source is shown
+instead.
+
 ## Design direction
 
 The site is a single-column index in the "design engineer minimalist"
 style: a 600px reading column, no navbar, sidebar, rail, cards, or shadows.
 Hierarchy comes from small type-size changes and gray values rather than
 large display type. Document rows are flex rows that expand into a soft
-`#F4F4F5` pill on hover, with sibling rows dimming. Inter is self-hosted
+`#F4F4F5` pill on hover. Inter is self-hosted
 from `src/fonts` so the type renders consistently across platforms.
 
 Reference points:

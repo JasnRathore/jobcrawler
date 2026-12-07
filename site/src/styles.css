@@ -492,6 +492,78 @@ a:hover {
   color: var(--text);
 }
 
+/* -------------------------------------------------------------- diagrams */
+
+.diagram {
+  margin: 1.75rem 0;
+}
+
+.diagram-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: #d4d4d8 transparent;
+}
+
+.diagram-scroll::-webkit-scrollbar {
+  height: 8px;
+}
+
+.diagram-scroll::-webkit-scrollbar-thumb {
+  border: 2px solid var(--bg);
+  border-radius: 999px;
+  background: #d4d4d8;
+}
+
+.mermaid {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+  justify-content: center;
+  opacity: 0;
+}
+
+.diagram.is-rendered .mermaid,
+.diagram.is-error .mermaid {
+  opacity: 1;
+  transition: opacity 220ms var(--ease);
+}
+
+.diagram.is-error .mermaid {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.mermaid svg {
+  flex: none;
+  display: block;
+  max-width: none !important;
+  height: auto;
+}
+
+.diagram-source {
+  width: 100%;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid #e8e8e8;
+  border-radius: 8px;
+  background: var(--code-bg);
+  overflow-x: auto;
+  font-size: 13px;
+  line-height: 1.65;
+  scrollbar-width: thin;
+  scrollbar-color: #d4d4d8 transparent;
+}
+
+@media (min-width: 880px) {
+  .diagram {
+    width: min(860px, calc(100vw - 64px));
+    margin-left: calc((100% - min(860px, 100vw - 64px)) / 2);
+  }
+}
+
 /* ---------------------------------------------------------------- tables */
 
 .table-wrap {
@@ -845,5 +917,12 @@ body.search-open {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  /* Mermaid measures labels inside the diagram; a universal transition
+     duration makes that measurement return the wrong box. */
+  .mermaid,
+  .mermaid * {
+    transition: none !important;
   }
 }

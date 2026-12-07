@@ -199,6 +199,7 @@ for (const abs of markdownFiles) {
     minutes: Math.max(1, Math.round(plainText(markdown).split(/\s+/).filter(Boolean).length / 220)),
     headings: [],
     html: '',
+    hasDiagrams: false,
   });
   backlinks.set(rel, new Set());
 }
@@ -255,6 +256,13 @@ function resolveLink(value, doc) {
 
 function renderDocument(doc) {
   let html = marked.parse(doc.markdown);
+
+  html = html.replace(/<pre><code class="language-mermaid">([\s\S]*?)<\/code><\/pre>/g, (match, source) => {
+    doc.hasDiagrams = true;
+    return `<figure class="diagram">
+  <div class="diagram-scroll"><div class="mermaid">${source}</div></div>
+</figure>`;
+  });
 
   const seen = new Map();
   html = html.replace(/<h([1-6])([^>]*)>([\s\S]*?)<\/h\1>/g, (match, level, attrs, inner) => {
@@ -354,7 +362,7 @@ function searchDialog() {
 </div>`;
 }
 
-function layout({ title, description, content }) {
+function layout({ title, description, content, hasDiagrams = false }) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -367,13 +375,14 @@ ${description ? `<meta name="description" content="${escapeHtml(description)}">`
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/assets/styles.css">
+<noscript><style>.mermaid { display: block; width: auto; min-width: 0; opacity: 1; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.65; }</style></noscript>
 </head>
 <body id="top">
 <main class="page">
 ${content}
 </main>
 ${searchDialog()}
-<script src="/assets/client.js" defer></script>
+${hasDiagrams ? '<script src="/assets/mermaid.min.js" defer></script>\n' : ''}<script src="/assets/client.js" defer></script>
 </body>
 </html>`;
 }
@@ -414,6 +423,7 @@ ${next ? `  <a class="row" href="/${next.url}"><span class="row-title">${escapeH
   return layout({
     title: `${doc.title} · ${SITE_NAME}`,
     description: doc.summary,
+    hasDiagrams: doc.hasDiagrams,
     content: `<nav class="crumb" aria-label="Breadcrumb"><a href="/index.html">Docs</a><span aria-hidden="true">/</span><a href="/index.html#${escapeHtml(doc.groupKey)}">${escapeHtml(group)}</a></nav>
 <article class="prose">
 ${article}
@@ -469,6 +479,12 @@ await copyFile(
   path.join(siteDir, 'src', 'fonts', 'InterVariable.woff2'),
   path.join(distDir, 'assets', 'fonts', 'InterVariable.woff2'),
 );
+if (docs.some((doc) => doc.hasDiagrams)) {
+  await copyFile(
+    path.join(siteDir, 'node_modules', 'mermaid', 'dist', 'mermaid.min.js'),
+    path.join(distDir, 'assets', 'mermaid.min.js'),
+  );
+}
 
 for (const doc of docs) {
   const target = path.join(distDir, doc.url);
