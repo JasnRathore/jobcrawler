@@ -11,7 +11,8 @@ Every build produces:
 - client-side search over titles, headings, and body text
 - copied contracts and model artifacts so document links resolve
 
-There is no runtime service. The output is plain HTML, CSS, JavaScript, and JSON.
+There is no runtime service. The output is plain HTML, CSS, JavaScript, JSON,
+and one self-hosted variable font.
 
 ## Local development
 
@@ -68,10 +69,11 @@ The platform collection is ordered by the numbered list in
 ## Design direction
 
 The site is a single-column index in the "design engineer minimalist"
-style: a 640px reading column, no navbar, sidebar, rail, cards, or shadows.
+style: a 600px reading column, no navbar, sidebar, rail, cards, or shadows.
 Hierarchy comes from small type-size changes and gray values rather than
 large display type. Document rows are flex rows that expand into a soft
-`#F4F4F5` pill on hover, with sibling rows dimming.
+`#F4F4F5` pill on hover, with sibling rows dimming. Inter is self-hosted
+from `src/fonts` so the type renders consistently across platforms.
 
 Reference points:
 

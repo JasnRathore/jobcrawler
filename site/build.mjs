@@ -281,7 +281,11 @@ function renderDocument(doc) {
   html = html.replace(/<pre><code( class="language-([^"]*)")?>([\s\S]*?)<\/code><\/pre>/g, (match, classAttr, language, code) => {
     const label = (language || 'code').toUpperCase();
     return `<div class="code-block">
-  <div class="code-head"><span>${escapeHtml(label)}</span><button class="copy-button" type="button" data-copy>Copy</button></div>
+  <div class="code-head"><span>${escapeHtml(label)}</span><button class="copy-button" type="button" data-copy data-state="idle">
+    <span class="copy-icon copy-idle" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></span>
+    <span class="copy-icon copy-done" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg></span>
+    <span class="copy-label">Copy</span>
+  </button></div>
   <pre><code${classAttr ?? ''}>${code}</code></pre>
 </div>`;
   });
@@ -341,7 +345,7 @@ function searchDialog() {
   <div class="search-backdrop" data-search-close></div>
   <div class="search-panel" role="dialog" aria-modal="true" aria-label="Search documentation">
     <div class="search-field">
-      <input id="search-input" type="search" placeholder="Search" autocomplete="off" spellcheck="false" aria-label="Search documentation">
+      <input id="search-input" type="search" placeholder="Search documents" autocomplete="off" spellcheck="false" aria-label="Search documentation">
       <kbd>esc</kbd>
     </div>
     <ul class="search-results" id="search-results"></ul>
@@ -359,7 +363,9 @@ function layout({ title, description, content }) {
 <title>${escapeHtml(title)}</title>
 ${description ? `<meta name="description" content="${escapeHtml(description)}">` : ''}
 <meta name="color-scheme" content="light">
+<meta name="theme-color" content="#fcfcfc">
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/assets/styles.css">
 </head>
 <body id="top">
@@ -383,7 +389,7 @@ function docPage(doc) {
     .sort((a, b) => navTitle(a).localeCompare(navTitle(b)));
   const backlinksSection = sources.length
     ? `<section class="section">
-  <h2>Referenced by</h2>
+  <div class="section-head"><h2>Referenced by</h2><span class="section-count">${sources.length} ${sources.length === 1 ? 'link' : 'links'}</span></div>
   <ul class="list">
 ${sources
   .map(
@@ -400,8 +406,8 @@ ${sources
   const pager =
     previous || next
       ? `<nav class="foot-nav" aria-label="Document navigation">
-${previous ? `  <a class="row" href="/${previous.url}"><span class="row-title">${escapeHtml(navTitle(previous))}</span><span class="row-meta">Previous</span></a>` : ''}
-${next ? `  <a class="row" href="/${next.url}"><span class="row-title">${escapeHtml(navTitle(next))}</span><span class="row-meta">Next</span></a>` : ''}
+${previous ? `  <a class="row" href="/${previous.url}"><span class="row-title">${escapeHtml(navTitle(previous))}</span><span class="row-meta">← Previous</span></a>` : ''}
+${next ? `  <a class="row" href="/${next.url}"><span class="row-title">${escapeHtml(navTitle(next))}</span><span class="row-meta">Next →</span></a>` : ''}
 </nav>`
       : '';
 
@@ -414,7 +420,7 @@ ${article}
 </article>
 ${backlinksSection}
 ${pager}
-<footer class="footer"><a href="/index.html">All documents</a><span aria-hidden="true">·</span><button class="link-button" type="button" data-search-open>Search</button></footer>`,
+<footer class="footer"><a href="/index.html">All documents</a><span aria-hidden="true">·</span><button class="link-button" type="button" data-search-open>Search</button><span aria-hidden="true">·</span><a href="#top">Top</a></footer>`,
   });
 }
 
@@ -422,7 +428,7 @@ function homePage() {
   const sections = groups
     .map(
       (group) => `<section class="section" id="${escapeHtml(group.key)}">
-  <h2>${escapeHtml(group.label)}</h2>
+  <div class="section-head"><h2>${escapeHtml(group.label)}</h2><span class="section-count">${group.docs.length} ${group.docs.length === 1 ? 'doc' : 'docs'}</span></div>
   <ul class="list">
 ${group.docs
   .map(
@@ -458,6 +464,11 @@ await mkdir(path.join(distDir, 'assets'), { recursive: true });
 for (const name of ['styles.css', 'client.js', 'favicon.svg']) {
   await copyFile(path.join(siteDir, 'src', name), path.join(distDir, 'assets', name));
 }
+await mkdir(path.join(distDir, 'assets', 'fonts'), { recursive: true });
+await copyFile(
+  path.join(siteDir, 'src', 'fonts', 'InterVariable.woff2'),
+  path.join(distDir, 'assets', 'fonts', 'InterVariable.woff2'),
+);
 
 for (const doc of docs) {
   const target = path.join(distDir, doc.url);

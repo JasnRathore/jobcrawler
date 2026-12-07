@@ -7,6 +7,7 @@ const searchResults = document.getElementById('search-results');
 let searchIndex = null;
 let matches = [];
 let activeIndex = -1;
+let lastFocused = null;
 
 const escapeHtml = (value) =>
   value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -82,8 +83,14 @@ function moveActive(delta) {
   links[activeIndex]?.scrollIntoView({ block: 'nearest' });
 }
 
-function openSearch() {
+function openSearch(trigger) {
   if (!searchModal) return;
+  lastFocused =
+    trigger instanceof HTMLElement
+      ? trigger
+      : document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
   searchModal.hidden = false;
   document.body.classList.add('search-open');
   searchInput.value = '';
@@ -95,12 +102,13 @@ function closeSearch() {
   if (!searchModal) return;
   searchModal.hidden = true;
   document.body.classList.remove('search-open');
+  lastFocused?.focus({ preventScroll: true });
 }
 
 document.querySelectorAll('[data-search-open], #search-open').forEach((element) => {
   element.addEventListener('click', (event) => {
     event.preventDefault();
-    openSearch();
+    openSearch(element);
   });
 });
 searchModal?.querySelectorAll('[data-search-close]').forEach((element) => element.addEventListener('click', closeSearch));
@@ -152,16 +160,19 @@ document.addEventListener('click', async (event) => {
   if (!button) return;
   const block = button.closest('.code-block') ?? button.closest('pre');
   const text = block?.querySelector('code')?.innerText ?? '';
+  const label = button.querySelector('.copy-label');
+  const reset = () => {
+    button.dataset.state = 'idle';
+    if (label) label.textContent = 'Copy';
+  };
   try {
     await navigator.clipboard.writeText(text);
-    button.textContent = 'Copied';
-    setTimeout(() => {
-      button.textContent = 'Copy';
-    }, 1400);
+    button.dataset.state = 'copied';
+    if (label) label.textContent = 'Copied';
+    setTimeout(reset, 1600);
   } catch {
-    button.textContent = 'Failed';
-    setTimeout(() => {
-      button.textContent = 'Copy';
-    }, 1400);
+    button.dataset.state = 'failed';
+    if (label) label.textContent = 'Failed';
+    setTimeout(reset, 1600);
   }
 });
