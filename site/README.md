@@ -35,24 +35,38 @@ npm run build
 
 The output is written to `site/dist/`.
 
-## Deploy to Cloudflare Pages
+## Deploy to Cloudflare Workers
 
-### Git integration (recommended)
+The site is an asset-only Worker: Cloudflare serves the files in `dist/` with no
+request-time script. `wrangler.toml` sets the assets directory and the custom
+404 page.
 
-In the Cloudflare dashboard, open **Workers & Pages → Create → Pages →
-Connect to Git**, select the repository, and use:
+### Git-connected builds (recommended)
+
+1. Push the repository to GitHub.
+2. In the Cloudflare dashboard, go to **Workers & Pages → Create → Workers →
+   Import a repository** and select the repo.
+3. Use these settings:
 
 | Setting | Value |
 | --- | --- |
-| Framework preset | None |
+| Project name | `jobcrawler` |
 | Root directory | `site` |
 | Build command | `npm run build` |
-| Build output directory | `dist` |
+| Deploy command | `npx wrangler deploy` |
+| Preview command | Leave the default |
 
-The first push to the production branch deploys the site. Later pushes
-redeploy automatically, and other branches get preview deployments.
+The root directory matters. The build must run inside `site/`, where
+`package.json` and `wrangler.toml` live; the deploy command then finds
+`./dist`. The first build deploys to
+`https://jobcrawler.<your-subdomain>.workers.dev`. Later pushes to the
+production branch redeploy automatically. Add a custom domain under the
+Worker's **Settings → Domains & Routes**.
 
-### Direct upload
+If you choose a different project name, change `name` in `site/wrangler.toml`
+to match, and push again.
+
+### Direct deploy
 
 ```powershell
 cd site
@@ -60,10 +74,15 @@ npx wrangler login
 npm run deploy
 ```
 
-`npx wrangler login` is only needed once. `npm run deploy` builds the site and
-uploads `dist/` with `npx wrangler pages deploy dist --project-name crawler-docs`.
-The first deploy asks to create the `crawler-docs` project; accept it.
-`wrangler.toml` already sets `pages_build_output_dir = "./dist"`.
+`npx wrangler login` is only needed once. `npm run deploy` runs the build and
+then `npx wrangler deploy`. The first deploy creates the `jobcrawler` Worker.
+
+### Cloudflare Pages
+
+Pages still works, but Cloudflare recommends Workers for new static sites. If
+you use Pages instead, set the build output directory to `dist` and deploy with
+`npx wrangler pages deploy dist --project-name <name>`. The generated
+`_headers` file works on both platforms.
 
 ## Adding a document
 

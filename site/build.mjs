@@ -531,7 +531,7 @@ for (const rel of assetFiles) {
 await writeFile(
   path.join(distDir, '_headers'),
   `/assets/*
-  Cache-Control: public, max-age=31536000, immutable
+  Cache-Control: public, max-age=0, must-revalidate
 
 /search-index.json
   Cache-Control: public, max-age=0, must-revalidate
